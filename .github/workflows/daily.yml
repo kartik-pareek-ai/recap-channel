@@ -84,23 +84,6 @@ jobs:
             echo "COOKIES_FILE=$GITHUB_WORKSPACE/cookies.txt" >> $GITHUB_ENV
           fi
 
-      - name: Install and connect free Cloudflare WARP egress
-        continue-on-error: true
-        run: |
-          set -e
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq wireguard-tools
-          sudo curl -fsSL -o /usr/local/bin/wgcf https://github.com/ViRb3/wgcf/releases/latest/download/wgcf_linux_amd64
-          sudo chmod +x /usr/local/bin/wgcf
-          mkdir -p /tmp/warp && cd /tmp/warp
-          wgcf register --accept-tos || true
-          wgcf generate
-          sudo cp wgcf-profile.conf /etc/wireguard/wgcf.conf
-          sudo wg-quick up wgcf
-          sleep 5
-          echo "IP after WARP: $(curl -s https://ifconfig.me)"
-          curl -s https://cloudflare.com/cdn-cgi/trace | grep -E "warp=|ip=" || true
-
       - name: Run pipeline
         env:
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}

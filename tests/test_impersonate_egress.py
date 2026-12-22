@@ -12,7 +12,7 @@ def test_impersonate_option_builder():
 
 
 def test_client_fallback_order():
-    assert downloader.CLIENT_FALLBACKS[0] == "mweb,tv,web_safari"
+    assert downloader.CLIENT_FALLBACKS[0] == "web,tv_simply"
     assert downloader.CLIENT_FALLBACKS[1] == "web"
     assert downloader.get_client_fallbacks() == downloader.CLIENT_FALLBACKS
 
@@ -37,7 +37,7 @@ def test_multi_candidate_metadata_retry():
     vids = [_fake_video("m1", 1500), _fake_video("m2", 1500), _fake_video("ok1", 1500)]
     with patch("src.pipeline.youtube_api.list_channel_videos", return_value=vids), \
          patch("src.pipeline.random.shuffle", side_effect=lambda x: None), \
-         patch("src.pipeline.downloader.fetch_info", side_effect=[RuntimeError("boom"), RuntimeError("boom"), {"license": "Creative Commons Attribution license (reuse allowed)"}]), \
+         patch("src.pipeline.downloader.fetch_info", side_effect=[{"license": "Creative Commons Attribution license (reuse allowed)"}, RuntimeError("boom"), RuntimeError("boom"), {"license": "Creative Commons Attribution license (reuse allowed)"}]), \
          patch("src.pipeline.downloader.download", return_value="/tmp/fake.mp4"), \
          patch("src.pipeline.processor.process_video", return_value="/tmp/fake_final.mp4"), \
          patch("src.pipeline.youtube_api.upload_video", return_value="UPX"), \

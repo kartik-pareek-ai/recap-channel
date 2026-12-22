@@ -20,9 +20,9 @@ IMPERSONATE_CLIENT = "chrome"
 # First: tv,web_safari,mweb with PO token provider; then a second client;
 # finally retry with impersonation.
 CLIENT_FALLBACKS = [
-    "mweb,tv,web_safari",
+    "web,tv_simply",
     "web",
-    "mweb,tv,web_safari",
+    "web,tv_simply",
 ]
 
 EGRESS_MODES = ["cookies", "direct"]
@@ -34,7 +34,7 @@ EGRESS_FALLBACK_CHAIN = EGRESS_MODES
 CLIENT_FALLBACK_CHAIN = CLIENT_FALLBACKS
 FALLBACK_CLIENTS = CLIENT_FALLBACKS
 PLAYER_CLIENT_FALLBACKS = CLIENT_FALLBACKS
-DEFAULT_PLAYER_CLIENT = "mweb,tv,web_safari"
+DEFAULT_PLAYER_CLIENT = "web,tv_simply"
 
 # Retries / sleep knobs to absorb transient 429s.
 YTDLP_RETRIES = "10"
@@ -94,10 +94,20 @@ def _retries_args():
     ]
 
 
-def _extractor_args(player_client=None, fetch_pot=True, bgutil_base_url="http://127.0.0.1:4416"):
+def _extractor_args(player_client=None, fetch_pot=True, bgutil_base_url="http://127.0.0.1:4416",
+                    player_skip=None, cookies_file=None):
     args = []
+    if player_client is None:
+        player_client = DEFAULT_PLAYER_CLIENT
     if player_client:
         args += ["--extractor-args", f"youtube:player_client={player_client}"]
+    # Cookies-free route (no cookies): skip webpage/configs to avoid bot checks.
+    if player_skip is None and not cookies_file:
+        player_skip = "webpage,configs"
+    if player_skip not in (None, False):
+        if isinstance(player_skip, (list, tuple, set)):
+            player_skip = ",".join(str(x) for x in player_skip)
+        args += ["--extractor-args", f"youtube:player_skip={player_skip}"]
     if fetch_pot:
         args += ["--extractor-args", "youtube:fetch_pot=always"]
     if bgutil_base_url:
@@ -107,7 +117,7 @@ def _extractor_args(player_client=None, fetch_pot=True, bgutil_base_url="http://
 
 def build_download_command(video_url, out_dir=".", cookies_file=None, max_height=None,
                           format_str=None, timeout=None, impersonate=IMPERSONATE_CLIENT,
-                          player_client=DEFAULT_PLAYER_CLIENT, fetch_pot=True):
+                          player_client=None, fetch_pot=True, player_skip=None):
     """Build the yt-dlp command used to download a single video."""
     if format_str is None:
         format_str = DEFAULT_FORMAT
@@ -124,7 +134,7 @@ def build_download_command(video_url, out_dir=".", cookies_file=None, max_height
         "--print", "after_move:filepath",
     ]
     cmd += _impersonate_args(impersonate)
-    cmd += _extractor_args(player_client=player_client, fetch_pot=fetch_pot)
+    cmd += _extractor_args(player_client=player_client, fetch_pot=fetch_pot, player_skip=player_skip, cookies_file=cookies_file)
     cmd += _retries_args()
     cmd += _cookies_args(cookies_file)
     cap = max_height if max_height else 1080
@@ -143,8 +153,8 @@ build_yt_dlp_command = build_download_command
 
 
 def build_metadata_command(video_url, cookies_file=None, timeout=None,
-                          impersonate=IMPERSONATE_CLIENT, player_client=DEFAULT_PLAYER_CLIENT,
-                          fetch_pot=True):
+                          impersonate=IMPERSONATE_CLIENT, player_client=None,
+                          fetch_pot=True, player_skip=None):
     """Build the yt-dlp command used to fetch metadata (no download)."""
     cmd = [
         "yt-dlp",
@@ -155,7 +165,7 @@ def build_metadata_command(video_url, cookies_file=None, timeout=None,
         "--skip-download",
     ]
     cmd += _impersonate_args(impersonate)
-    cmd += _extractor_args(player_client=player_client, fetch_pot=fetch_pot)
+    cmd += _extractor_args(player_client=player_client, fetch_pot=fetch_pot, player_skip=player_skip, cookies_file=cookies_file)
     cmd += _retries_args()
     cmd += _cookies_args(cookies_file)
     cmd.append(video_url)
@@ -329,7 +339,8 @@ def _is_fatal_text(msg):
 
 
 def download(video_url, out_dir, cookies_file=None, max_height=None, timeout=None,
-            format_str=None, impersonate=IMPERSONATE_CLIENT, player_client=None):
+            format_str=None, impersonate=IMPERSONATE_CLIENT, player_client=None,
+            player_skip=None, fetch_pot=True):
     """Download the video and return the path to the resulting file."""
     if timeout is None:
         timeout = DEFAULT_DOWNLOAD_TIMEOUT
@@ -346,6 +357,7 @@ def download(video_url, out_dir, cookies_file=None, max_height=None, timeout=Non
                 video_url, out_dir=out_dir, cookies_file=cookies_file,
                 max_height=max_height, format_str=format_str or DEFAULT_FORMAT,
                 impersonate=use_impersonate, player_client=pc,
+                player_skip=player_skip, fetch_pot=fetch_pot,
             )
             path = _run_ytdlp(cmd, timeout)
             # Validate audio; if corrupt, retry with single combined mp4 (same client).
@@ -355,6 +367,7 @@ def download(video_url, out_dir, cookies_file=None, max_height=None, timeout=Non
                         video_url, out_dir=out_dir, cookies_file=cookies_file,
                         max_height=max_height, format_str=FALLBACK_FORMAT,
                         impersonate=use_impersonate, player_client=pc,
+                        player_skip=player_skip, fetch_pot=fetch_pot,
                     )
                     path2 = _run_ytdlp(cmd2, timeout)
                     if os.path.exists(path2):
@@ -394,7 +407,7 @@ def download(video_url, out_dir, cookies_file=None, max_height=None, timeout=Non
 
 
 def fetch_info(video_url, cookies_file=None, timeout=None, impersonate=IMPERSONATE_CLIENT,
-               player_client=None):
+               player_client=None, player_skip=None, fetch_pot=True):
     """Fetch yt-dlp metadata for a video without downloading it."""
     if timeout is None:
         timeout = DEFAULT_METADATA_TIMEOUT
@@ -408,7 +421,7 @@ def fetch_info(video_url, cookies_file=None, timeout=None, impersonate=IMPERSONA
         use_imp = impersonate
         cmd = build_metadata_command(
             video_url, cookies_file=cookies_file, player_client=pc,
-            impersonate=use_imp,
+            impersonate=use_imp, player_skip=player_skip, fetch_pot=fetch_pot,
         )
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
