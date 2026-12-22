@@ -15,7 +15,7 @@ on:
         required: false
         default: "en"
         type: choice
-        options: ["en", "hi", "all"]
+        options: [en, hi, all]
       count:
         description: "Number of videos to upload"
         required: false
@@ -62,6 +62,11 @@ jobs:
         run: |
           curl -fsSL https://deno.land/install.sh | DENO_INSTALL="$HOME/.deno" sh
           echo "$HOME/.deno/bin" >> $GITHUB_PATH
+
+      - name: Start PO token provider (bgutil, free)
+        run: |
+          docker run -d --name bgutil-provider --init -p 127.0.0.1:4416:4416 brainicism/bgutil-ytdlp-pot-provider
+          sleep 5
 
       - name: Prepare cookies file (optional)
         env:
