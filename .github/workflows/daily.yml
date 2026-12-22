@@ -63,6 +63,11 @@ jobs:
           curl -fsSL https://deno.land/install.sh | DENO_INSTALL="$HOME/.deno" sh
           echo "$HOME/.deno/bin" >> $GITHUB_PATH
 
+      - name: Start PO token provider (bgutil, free)
+        run: |
+          docker run -d --name bgutil-provider --init -p 127.0.0.1:4416:4416 brainicism/bgutil-ytdlp-pot-provider
+          sleep 5
+
       - name: Prepare cookies file (optional)
         env:
           COOKIES_CONTENT: ${{ secrets.COOKIES_CONTENT }}
@@ -100,5 +105,10 @@ jobs:
             echo "No state changes to commit"
           else
             git commit -m "chore: update seen list and upload log"
-            git push
-          fi
+            git add state/ || true
+            if git diff --cached --quiet; then
+              echo "No state changes to commit"
+            else
+              git commit -m "chore: update seen list and upload log"
+              git push
+            fi

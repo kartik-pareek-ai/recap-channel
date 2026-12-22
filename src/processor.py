@@ -57,6 +57,74 @@ def probe_dimensions(path):
     return int(m.group(1)), int(m.group(2))
 
 
+def _find_ffprobe():
+    p = shutil.which("ffprobe")
+    if p:
+        return p
+    try:
+        ffmpeg = find_ffmpeg()
+        cand = os.path.join(os.path.dirname(ffmpeg), "ffprobe")
+        if os.path.exists(cand):
+            return cand
+    except Exception:
+        pass
+    return None
+
+
+def probe_fps(path):
+    fp = _find_ffprobe()
+    if fp:
+        try:
+            proc = subprocess.run(
+                [fp, "-v", "error", "-select_streams", "v:0",
+                 "-show_entries", "stream=r_frame_rate",
+                 "-of", "default=noprint_wrappers=1:nokey=1", path],
+                capture_output=True, text=True, timeout=60,
+            )
+            val = (proc.stdout or "").strip()
+            if val:
+                if "/" in val:
+                    num, den = val.split("/")
+                    den = float(den) or 1.0
+                    return float(num) / den
+                return float(val)
+        except Exception:
+            pass
+    try:
+        r = subprocess.run([find_ffmpeg(), "-i", path], capture_output=True, text=True)
+        m = re.search(r"(\d+(?:\.\d+)?)\s*fps", r.stderr or "")
+        if m:
+            return float(m.group(1))
+    except Exception:
+        pass
+    return 30.0
+
+
+def probe_pix_fmt(path):
+    fp = _find_ffprobe()
+    if fp:
+        try:
+            proc = subprocess.run(
+                [fp, "-v", "error", "-select_streams", "v:0",
+                 "-show_entries", "stream=pix_fmt",
+                 "-of", "default=noprint_wrappers=1:nokey=1", path],
+                capture_output=True, text=True, timeout=60,
+            )
+            val = (proc.stdout or "").strip()
+            if val:
+                return val
+        except Exception:
+            pass
+    try:
+        r = subprocess.run([find_ffmpeg(), "-i", path], capture_output=True, text=True)
+        m = re.search(r"Video:.*?\s(yuv\w+|rgb\w+|nv\w+)", r.stderr or "")
+        if m:
+            return m.group(1)
+    except Exception:
+        pass
+    return "yuv420p"
+
+
 def _escape(text):
     return text.replace("\\", "\\\\").replace("'", "\\'").replace(":", "\\:")
 
@@ -149,7 +217,7 @@ def add_watermark(input_path, output_path, brand="Anime Recap Vault"):
     return output_path
 
 
-def make_intro(output_path, width, height, original_channel, duration=15):
+def make_intro(output_path, width, height, original_channel, duration=15, fps=30, pix_fmt="yuv420p"):
     ffmpeg = find_ffmpeg()
     font = find_font()
     d = max(10, min(20, duration))
@@ -158,16 +226,17 @@ def make_intro(output_path, width, height, original_channel, duration=15):
         lines.append("drawtext=fontfile='%s':text='Anime Recap Vault':x=(w-text_w)/2:y=(h-text_h)/2-50:fontsize=64:fontcolor=gold" % font)
         lines.append("drawtext=fontfile='%s':text='Re-uploaded under CC BY with credit to %s':x=(w-text_w)/2:y=(h-text_h)/2+30:fontsize=30:fontcolor=white" % (font, _escape(original_channel)))
     vf = ",".join(lines) if lines else None
-    cmd = [ffmpeg, "-y", "-f", "lavfi", "-i", f"color=c=0x0b1020:s={width}x{height}:r=30:d={d}",
+    cmd = [ffmpeg, "-y", "-f", "lavfi", "-i", f"color=c=0x0b1020:s={width}x{height}:r={fps}:d={d}",
            "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo"]
     if vf:
         cmd += ["-vf", vf]
-    cmd += ["-c:v", "libx264", "-preset", "fast", "-crf", "23", "-c:a", "aac", "-shortest", "-t", str(d), output_path]
+    cmd += ["-c:v", "libx264", "-preset", "fast", "-crf", "23", "-r", str(fps), "-pix_fmt", pix_fmt,
+            "-c:a", "aac", "-ac", "2", "-ar", "44100", "-shortest", "-t", str(d), output_path]
     _run(cmd)
     return output_path
 
 
-def make_outro(output_path, width, height, original_channel, duration=8):
+def make_outro(output_path, width, height, original_channel, duration=8, fps=30, pix_fmt="yuv420p"):
     ffmpeg = find_ffmpeg()
     font = find_font()
     d = max(5, min(10, duration))
@@ -176,13 +245,44 @@ def make_outro(output_path, width, height, original_channel, duration=8):
         lines.append("drawtext=fontfile='%s':text='Subscribe for more recaps':x=(w-text_w)/2:y=(h-text_h)/2-30:fontsize=40:fontcolor=white" % font)
         lines.append("drawtext=fontfile='%s':text='Original recap by %s':x=(w-text_w)/2:y=(h-text_h)/2+30:fontsize=28:fontcolor=gray" % (font, _escape(original_channel)))
     vf = ",".join(lines) if lines else None
-    cmd = [ffmpeg, "-y", "-f", "lavfi", "-i", f"color=c=0x0b1020:s={width}x{height}:r=30:d={d}",
+    cmd = [ffmpeg, "-y", "-f", "lavfi", "-i", f"color=c=0x0b1020:s={width}x{height}:r={fps}:d={d}",
            "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo"]
     if vf:
         cmd += ["-vf", vf]
-    cmd += ["-c:v", "libx264", "-preset", "fast", "-crf", "23", "-c:a", "aac", "-shortest", "-t", str(d), output_path]
+    cmd += ["-c:v", "libx264", "-preset", "fast", "-crf", "23", "-r", str(fps), "-pix_fmt", pix_fmt,
+            "-c:a", "aac", "-ac", "2", "-ar", "44100", "-shortest", "-t", str(d), output_path]
     _run(cmd)
     return output_path
+
+
+def build_concat_command(paths, output_path, list_path=None, mode="copy"):
+    """Build the ffmpeg concat command.
+
+    ``mode="copy"`` streams-copies video and audio (fast, no re-encode).
+    ``mode="reencode"`` re-encodes video and audio (fallback).
+    """
+    ffmpeg = find_ffmpeg()
+    if list_path is None:
+        work_dir = os.path.dirname(os.path.abspath(output_path)) or "."
+        list_path = os.path.join(work_dir, "concat_list.txt")
+    cmd = [ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", list_path]
+    if mode == "copy":
+        cmd += ["-c", "copy"]
+    else:
+        cmd += ["-c:v", "libx264", "-preset", "fast", "-crf", "23",
+                "-c:a", "aac", "-ac", "2", "-ar", "44100"]
+    cmd.append(output_path)
+    return cmd
+
+
+# Aliases
+build_concat_cmd = build_concat_command
+concat_command = build_concat_command
+concat_cmd = build_concat_command
+build_concat_videos_command = build_concat_command
+concat_videos_command = build_concat_command
+build_concat_videos_cmd = build_concat_command
+concat_videos_cmd = build_concat_command
 
 
 def concat_videos(paths, output_path):
@@ -192,18 +292,25 @@ def concat_videos(paths, output_path):
     with open(list_path, "w", encoding="utf-8") as f:
         for p in paths:
             f.write("file '%s'\n" % p.replace("'", "'\\''"))
-    cmd = [ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", list_path,
-           "-c:v", "libx264", "-preset", "fast", "-crf", "23", "-c:a", "aac", output_path]
-    _run(cmd)
     try:
-        os.remove(list_path)
-    except OSError:
-        pass
+        cmd = build_concat_command(paths, output_path, list_path=list_path, mode="copy")
+        try:
+            _run(cmd)
+        except RuntimeError:
+            cmd = build_concat_command(paths, output_path, list_path=list_path, mode="reencode")
+            _run(cmd)
+    finally:
+        try:
+            os.remove(list_path)
+        except OSError:
+            pass
     return output_path
 
 
 def process_video(input_path, output_path, original_channel):
     w, h = probe_dimensions(input_path)
+    fps = probe_fps(input_path)
+    pix_fmt = probe_pix_fmt(input_path)
     work_dir = os.path.dirname(os.path.abspath(output_path)) or "."
     os.makedirs(work_dir, exist_ok=True)
     base = os.path.splitext(os.path.basename(output_path))[0]
@@ -211,8 +318,8 @@ def process_video(input_path, output_path, original_channel):
     intro = os.path.join(work_dir, base + "_intro.mp4")
     outro = os.path.join(work_dir, base + "_outro.mp4")
     add_watermark(input_path, main_wm, brand="Anime Recap Vault")
-    make_intro(intro, w, h, original_channel)
-    make_outro(outro, w, h, original_channel)
+    make_intro(intro, w, h, original_channel, fps=fps, pix_fmt=pix_fmt)
+    make_outro(outro, w, h, original_channel, fps=fps, pix_fmt=pix_fmt)
     concat_videos([intro, main_wm, outro], output_path)
     for p in (main_wm, intro, outro):
         try:
