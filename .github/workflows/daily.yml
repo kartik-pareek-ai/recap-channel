@@ -68,6 +68,13 @@ jobs:
           docker run -d --name bgutil-provider --init -p 127.0.0.1:4416:4416 brainicism/bgutil-ytdlp-pot-provider
           sleep 5
 
+      - name: Verify PO token provider
+        run: |
+          echo "=== PO token providers (yt-dlp verbose) ==="
+          yt-dlp -v --simulate --skip-download "https://www.youtube.com/watch?v=jNQXAC9IVRw" 2>&1 | grep -iE "pot|provider|PO Token" || true
+          echo "=== bgutil ping ==="
+          curl -s -m 5 http://127.0.0.1:4416/ping || true
+
       - name: Prepare cookies file (optional)
         env:
           COOKIES_CONTENT: ${{ secrets.COOKIES_CONTENT }}
@@ -76,6 +83,22 @@ jobs:
             printf '%s' "$COOKIES_CONTENT" > cookies.txt
             echo "COOKIES_FILE=$GITHUB_WORKSPACE/cookies.txt" >> $GITHUB_ENV
           fi
+
+      - name: Install and connect free Cloudflare WARP egress
+        run: |
+          set -e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq wireguard-tools
+          sudo curl -fsSL -o /usr/local/bin/wgcf https://github.com/ViRb3/wgcf/releases/latest/download/wgcf_linux_amd64
+          sudo chmod +x /usr/local/bin/wgcf
+          mkdir -p /tmp/warp && cd /tmp/warp
+          wgcf register --accept-tos || true
+          wgcf generate
+          sudo cp wgcf-profile.conf /etc/wireguard/wgcf.conf
+          sudo wg-quick up wgcf
+          sleep 5
+          echo "IP after WARP: $(curl -s https://ifconfig.me)"
+          curl -s https://cloudflare.com/cdn-cgi/trace | grep -E "warp=|ip=" || true
 
       - name: Run pipeline
         env:

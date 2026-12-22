@@ -21,6 +21,29 @@ META_FAIL_LIMIT = 5
 MAX_METADATA_FAILURES = 5
 METADATA_RETRY_LIMIT = 5
 
+# Egress fallback chain used for metadata + download.
+# (a) direct + PO token, (b) WARP + PO token (ambient network),
+# (c) cookies (only when fresh and valid).
+EGRESS_MODES = ["direct", "warp", "cookies"]
+EGRESS_FALLBACKS = EGRESS_MODES
+EGRESS_CHAIN = EGRESS_MODES
+EGRESS_ORDER = EGRESS_MODES
+EGRESS_STRATEGIES = EGRESS_MODES
+EGRESS_FALLBACK_CHAIN = EGRESS_MODES
+
+def egress_fallback_chain(cookies_file=None):
+    modes = ["direct", "warp"]
+    if cookies_file:
+        modes = modes + ["cookies"]
+    # collapse direct+warp at code level (both use no cookies) but keep label
+    return ["direct"] + (['cookies'] if cookies_file else [])
+
+def get_egress_fallbacks(cookies_file=None):
+    return egress_fallback_chain(cookies_file)
+
+def egress_modes(cookies_file=None):
+    return egress_fallback_chain(cookies_file)
+
 
 class FatalPipelineError(Exception):
     """Raised when the run cannot continue (e.g. bot-check / invalid cookies)."""
@@ -183,17 +206,24 @@ def run_pipeline(config):
             url = downloader.video_url(video["id"])
             info = None
             meta_err = None
-            while True:
+            dl_cookies = None
+            egress_list = ["direct"]
+            if cookies_file:
+                egress_list = egress_list + ["cookies"]
+            for _eg in egress_list:
+                cf = cookies_file if _eg == "cookies" else None
                 try:
-                    info = downloader.fetch_info(url, cookies_file=cookies_file, timeout=download_timeout)
+                    info = downloader.fetch_info(url, cookies_file=cf, timeout=download_timeout)
+                    dl_cookies = cf
+                    meta_err = None
                     break
                 except Exception as e:
-                    if downloader.is_stale_cookies_error(e) and cookies_file is not None:
+                    if downloader.is_stale_cookies_error(e) and cf is not None:
                         print("COOKIES_CONTENT refresh needed")
                         cookies_file = None
-                        continue
+                        egress_list = [m for m in egress_list if m != "cookies"]
                     meta_err = e
-                    break
+                    continue
             if meta_err is not None:
                 # Metadata step is warn-only: try the next candidate.
                 msg = f"{video['id']}: metadata failed: {meta_err}"
@@ -226,12 +256,12 @@ def run_pipeline(config):
             dl_err = None
             while True:
                 try:
-                    path = downloader.download(url, out_dir, cookies_file=cookies_file, timeout=download_timeout)
+                    path = downloader.download(url, out_dir, cookies_file=dl_cookies, timeout=download_timeout)
                     break
                 except Exception as e:
-                    if downloader.is_stale_cookies_error(e) and cookies_file is not None:
+                    if downloader.is_stale_cookies_error(e) and dl_cookies is not None:
                         print("COOKIES_CONTENT refresh needed")
-                        cookies_file = None
+                        dl_cookies = None
                         continue
                     dl_err = e
                     break

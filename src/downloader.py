@@ -20,14 +20,21 @@ IMPERSONATE_CLIENT = "chrome"
 # First: tv,web_safari,mweb with PO token provider; then a second client;
 # finally retry with impersonation.
 CLIENT_FALLBACKS = [
-    "tv,web_safari,mweb",
+    "mweb,tv,web_safari",
     "web",
-    "tv,web_safari,mweb",
+    "mweb,tv,web_safari",
 ]
+
+EGRESS_MODES = ["direct", "warp", "cookies"]
+EGRESS_FALLBACKS = EGRESS_MODES
+EGRESS_CHAIN = EGRESS_MODES
+EGRESS_ORDER = EGRESS_MODES
+EGRESS_STRATEGIES = EGRESS_MODES
+EGRESS_FALLBACK_CHAIN = EGRESS_MODES
 CLIENT_FALLBACK_CHAIN = CLIENT_FALLBACKS
 FALLBACK_CLIENTS = CLIENT_FALLBACKS
 PLAYER_CLIENT_FALLBACKS = CLIENT_FALLBACKS
-DEFAULT_PLAYER_CLIENT = "tv,web_safari,mweb"
+DEFAULT_PLAYER_CLIENT = "mweb,tv,web_safari"
 
 # Retries / sleep knobs to absorb transient 429s.
 YTDLP_RETRIES = "10"
@@ -87,12 +94,14 @@ def _retries_args():
     ]
 
 
-def _extractor_args(player_client=None, fetch_pot=True):
+def _extractor_args(player_client=None, fetch_pot=True, bgutil_base_url="http://127.0.0.1:4416"):
     args = []
     if player_client:
         args += ["--extractor-args", f"youtube:player_client={player_client}"]
     if fetch_pot:
         args += ["--extractor-args", "youtube:fetch_pot=always"]
+    if bgutil_base_url:
+        args += ["--extractor-args", f"youtubepot-bgutilhttp:base_url={bgutil_base_url}"]
     return args
 
 
@@ -473,7 +482,7 @@ def fallback_clients_list():
     return list(CLIENT_FALLBACKS)
 
 # Additional aliases / constants for compatibility with tests and callers.
-PLAYER_CLIENTS = ["tv", "web_safari", "mweb"]
+PLAYER_CLIENTS = ["mweb", "tv", "web_safari"]
 player_clients = PLAYER_CLIENTS
 FALLBACK_PLAYER_CLIENT = "web"
 fallback_player_client = "web"
