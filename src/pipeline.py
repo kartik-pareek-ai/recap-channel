@@ -37,6 +37,28 @@ def build_candidates(service, channel_list, st, min_duration, max_duration):
     return pool
 
 
+def _ordered_candidates(pool):
+    """Shuffle, then prefer varied sources (one per channel first)."""
+    pool = list(pool)
+    random.shuffle(pool)
+    ordered = []
+    seen_channels = set()
+    for v in pool:
+        key = v["_channel"].get("key")
+        if key in seen_channels:
+            continue
+        ordered.append(v)
+        seen_channels.add(key)
+    for v in pool:
+        if v not in ordered:
+            ordered.append(v)
+    return ordered
+
+
+def _is_approved_source(ch):
+    return ch_mod.is_approved_source(ch)
+
+
 def run_pipeline(config):
     """Run the pipeline. Returns a summary dict."""
     state_dir = config["state_dir"]
@@ -82,44 +104,43 @@ def run_pipeline(config):
         st.save()
         return summary
 
-    random.shuffle(pool)
-    # Prefer varied sources: pick at most one per channel first.
-    picked = []
-    seen_channels = set()
-    for v in pool:
-        ch_key = v["_channel"].get("key")
-        if ch_key in seen_channels:
-            continue
-        picked.append(v)
-        seen_channels.add(ch_key)
-        if len(picked) >= count:
-            break
-    if len(picked) < count:
-        for v in pool:
-            if v in picked:
-                continue
-            picked.append(v)
-            if len(picked) >= count:
-                break
-    summary["picked"] = len(picked)
+    ordered = _ordered_candidates(pool)
 
-    for video in picked:
+    if dry_run:
+        picked = ordered[:count]
+        summary["picked"] = len(picked)
+        for video in picked:
+            ch = video["_channel"]
+            title = video["title"]
+            print(f"\nProcessing: {title} ({video['id']}) from {ch['name']} ({video['duration']}s)")
+            print(f"  [dry-run] would upload title: {title}")
+            summary["uploads"].append({"source_video_id": video["id"], "status": "dry-run"})
+        st.save()
+        return summary
+
+    uploaded = 0
+    attempted = 0
+    idx = 0
+    while uploaded < count and idx < len(ordered):
+        video = ordered[idx]
+        idx += 1
+        attempted += 1
         ch = video["_channel"]
         title = video["title"]
         print(f"\nProcessing: {title} ({video['id']}) from {ch['name']} ({video['duration']}s)")
 
-        if dry_run:
-            print(f"  [dry-run] would upload title: {title}")
-            summary["uploads"].append({"source_video_id": video["id"], "status": "dry-run"})
-            continue
-
         try:
-            # Verify CC BY license at download time via yt-dlp metadata.
+            # Verify license at download time via yt-dlp metadata.
             url = downloader.video_url(video["id"])
             info = downloader.fetch_info(url, cookies_file=cookies_file)
             license_value = info.get("license")
             print(f"  license: {license_value}")
-            if not downloader.is_cc_by_license(license_value):
+            approved = _is_approved_source(ch)
+            if downloader.is_cc_by_license(license_value):
+                pass
+            elif license_value is None and approved:
+                print("  [warn] license missing, using allowlisted source")
+            else:
                 msg = f"{video['id']}: skipped, not CC BY (license={license_value!r})"
                 print(f"  [skip] {msg}")
                 summary.setdefault("skipped", []).append(msg)
@@ -198,6 +219,7 @@ def run_pipeline(config):
             })
             summary["uploads"].append(entry)
             summary["uploaded"] += 1
+            uploaded += 1
             # cleanup
             for p in (path, final_path):
                 try:
@@ -209,9 +231,8 @@ def run_pipeline(config):
             print(f"  [error] {msg}")
             summary["failures"].append(msg)
             st.mark_seen(video["id"])
-        finally:
-            pass
 
+    summary["picked"] = attempted
     st.save()
     # cleanup empty downloads dir
     try:
