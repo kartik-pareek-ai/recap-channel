@@ -3,6 +3,7 @@
 import os
 import random
 import shutil
+import time
 
 from . import channels as ch_mod
 from . import description as desc_mod
@@ -14,6 +15,29 @@ from . import youtube_api
 
 DEFAULT_MIN_DURATION = 20 * 60       # 20 minutes
 DEFAULT_MAX_DURATION = 4 * 60 * 60   # 4 hours
+DEFAULT_DOWNLOAD_TIMEOUT = 1800
+DEFAULT_DEADLINE_SECONDS = 5 * 60 * 60
+
+
+class FatalPipelineError(Exception):
+    """Raised when the run cannot continue (e.g. bot-check / invalid cookies)."""
+    pass
+
+
+def _is_fatal_error(exc):
+    msg = str(exc).lower()
+    needles = [
+        "no longer valid",
+        "rotated",
+        "sign in to confirm",
+        "not a bot",
+        "http error 403",
+        "http error 429",
+        "403: forbidden",
+        "429: too many",
+        "timed out",
+    ]
+    return any(n in msg for n in needles)
 
 
 def build_candidates(service, channel_list, st, min_duration, max_duration):
@@ -86,6 +110,17 @@ def run_pipeline(config):
     cookies_file = config.get("cookies_file")
     privacy = config.get("privacy", "public")
 
+    download_timeout = config.get(
+        "download_timeout",
+        config.get("per_download_timeout", config.get("timeout", DEFAULT_DOWNLOAD_TIMEOUT)),
+    )
+    deadline = config.get(
+        "deadline_seconds",
+        config.get("max_runtime_seconds", config.get("deadline", DEFAULT_DEADLINE_SECONDS)),
+    )
+    if not deadline:
+        deadline = float("inf")
+
     summary = {
         "candidates": 0,
         "picked": 0,
@@ -121,7 +156,17 @@ def run_pipeline(config):
     uploaded = 0
     attempted = 0
     idx = 0
-    while uploaded < count and idx < len(ordered):
+    start = time.monotonic()
+    fatal_occurred = False
+    while uploaded < count and idx < len(ordered) and not fatal_occurred:
+        # Overall deadline check.
+        if time.monotonic() - start >= deadline:
+            msg = "Pipeline deadline reached; stopping run."
+            print(f"  [fatal] {msg}")
+            summary["failures"].append(msg)
+            fatal_occurred = True
+            break
+
         video = ordered[idx]
         idx += 1
         attempted += 1
@@ -132,7 +177,12 @@ def run_pipeline(config):
         try:
             # Verify license at download time via yt-dlp metadata.
             url = downloader.video_url(video["id"])
-            info = downloader.fetch_info(url, cookies_file=cookies_file)
+            try:
+                info = downloader.fetch_info(url, cookies_file=cookies_file, timeout=download_timeout)
+            except Exception as e:
+                if _is_fatal_error(e):
+                    raise FatalPipelineError(f"{video['id']}: {e}") from e
+                raise
             license_value = info.get("license")
             print(f"  license: {license_value}")
             approved = _is_approved_source(ch)
@@ -147,7 +197,12 @@ def run_pipeline(config):
                 st.mark_seen(video["id"])
                 continue
 
-            path = downloader.download(url, out_dir, cookies_file=cookies_file)
+            try:
+                path = downloader.download(url, out_dir, cookies_file=cookies_file, timeout=download_timeout)
+            except Exception as e:
+                if _is_fatal_error(e):
+                    raise FatalPipelineError(f"{video['id']}: {e}") from e
+                raise
             print(f"  downloaded: {path}")
 
             # Real value: intro/outro/watermark via ffmpeg.
@@ -226,6 +281,12 @@ def run_pipeline(config):
                     os.remove(p)
                 except OSError:
                     pass
+        except FatalPipelineError as e:
+            msg = str(e)
+            print(f"  [fatal] {msg}")
+            summary["failures"].append(msg)
+            st.mark_seen(video["id"])
+            fatal_occurred = True
         except Exception as e:
             msg = f"{video['id']}: {e}"
             print(f"  [error] {msg}")
