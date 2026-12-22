@@ -27,7 +27,7 @@ jobs:
           deno-version: v2.x
 
       - name: IP before WARP
-        run: echo "before: $(curl -s https://ifconfig.me)"
+        run: 'echo "before: $(curl -s https://ifconfig.me)"'
 
       - name: Download wgcf
         run: |
