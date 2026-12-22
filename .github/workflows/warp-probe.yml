@@ -1,0 +1,68 @@
+name: warp-probe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install deps
+        run: |
+          pip install -q -U "yt-dlp[default]" bgutil-ytdlp-pot-provider
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg wireguard-tools curl
+
+      - name: Install Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Capture IP before WARP
+        run: |
+          echo "before: $(curl -s https://ifconfig.me)"
+
+      - name: Install wgcf and bring up WARP
+        run: |
+          set -e
+          sudo curl -fsSL -o /usr/local/bin/wgcf https://github.com/ViRb3/wgcf/releases/latest/download/wgcf_linux_amd64
+          sudo chmod +x /usr/local/bin/wgcf
+          mkdir -p /tmp/warp && cd /tmp/warp
+          wgcf register --accept-tos || true
+          wgcf generate
+          sudo cp wgcf-profile.conf /etc/wireguard/wgcf.conf
+          sudo wg-quick up wgcf
+          sleep 5
+          echo "after: $(curl -s https://ifconfig.me)"
+
+      - name: Start PO token provider
+        run: |
+          docker run --name bgutil-provider -d --init -p 127.0.0.1:4416:4416 brainicism/bgutil-ytdlp-pot-provider
+          sleep 15
+          docker ps
+
+      - name: Prepare cookies
+        env:
+          COOKIES_CONTENT: ${{ secrets.COOKIES_CONTENT }}
+        run: |
+          if [ -n "$COOKIES_CONTENT" ]; then printf '%s' "$COOKIES_CONTENT" > cookies.txt; echo "cookies written"; fi
+
+      - name: Probe real candidate (QOQjJsVPczU)
+        run: |
+          VID=QOQjJsVPczU
+          echo "=== IP now ==="
+          curl -s https://ifconfig.me; echo
+          echo "=== metadata (cookies) ==="
+          yt-dlp --cookies cookies.txt --dump-json --skip-download --no-playlist --remote-components ejs:github https://www.youtube.com/watch?v=$VID 2>&1 | python3 -c 'import sys,json; [print("title=",json.loads(l).get("title")); print("license=",json.loads(l).get("license")); print("channel=",json.loads(l).get("channel"))] for l in sys.stdin if l.strip()' || true
+          echo "=== formats (cookies) ==="
+          yt-dlp --cookies cookies.txt -F --remote-components ejs:github https://www.youtube.com/watch?v=$VID 2>&1 | tail -25
+          echo "=== download simulate (cookies, pick best) ==="
+          yt-dlp --cookies cookies.txt -f 'bv*+ba/b' --simulate --print 'PICK:%(format_id)s' --remote-components ejs:github https://www.youtube.com/watch?v=$VID 2>&1 | tail -8
