@@ -17,6 +17,9 @@ DEFAULT_MIN_DURATION = 20 * 60       # 20 minutes
 DEFAULT_MAX_DURATION = 4 * 60 * 60   # 4 hours
 DEFAULT_DOWNLOAD_TIMEOUT = 1800
 DEFAULT_DEADLINE_SECONDS = 5 * 60 * 60
+META_FAIL_LIMIT = 5
+MAX_METADATA_FAILURES = 5
+METADATA_RETRY_LIMIT = 5
 
 
 class FatalPipelineError(Exception):
@@ -158,6 +161,7 @@ def run_pipeline(config):
     idx = 0
     start = time.monotonic()
     fatal_occurred = False
+    consecutive_meta_failures = 0
     while uploaded < count and idx < len(ordered) and not fatal_occurred:
         # Overall deadline check.
         if time.monotonic() - start >= deadline:
@@ -177,12 +181,33 @@ def run_pipeline(config):
         try:
             # Verify license at download time via yt-dlp metadata.
             url = downloader.video_url(video["id"])
-            try:
-                info = downloader.fetch_info(url, cookies_file=cookies_file, timeout=download_timeout)
-            except Exception as e:
-                if _is_fatal_error(e):
-                    raise FatalPipelineError(f"{video['id']}: {e}") from e
-                raise
+            info = None
+            meta_err = None
+            while True:
+                try:
+                    info = downloader.fetch_info(url, cookies_file=cookies_file, timeout=download_timeout)
+                    break
+                except Exception as e:
+                    if downloader.is_stale_cookies_error(e) and cookies_file is not None:
+                        print("COOKIES_CONTENT refresh needed")
+                        cookies_file = None
+                        continue
+                    meta_err = e
+                    break
+            if meta_err is not None:
+                # Metadata step is warn-only: try the next candidate.
+                msg = f"{video['id']}: metadata failed: {meta_err}"
+                print(f"  [warn] {msg}")
+                summary.setdefault("failures", []).append(msg)
+                consecutive_meta_failures += 1
+                if consecutive_meta_failures >= META_FAIL_LIMIT:
+                    fatal_msg = (f"Metadata failed for {consecutive_meta_failures} "
+                                 "consecutive candidates; aborting run.")
+                    print(f"  [fatal] {fatal_msg}")
+                    summary["failures"].append(fatal_msg)
+                    fatal_occurred = True
+                continue
+            consecutive_meta_failures = 0
             license_value = info.get("license")
             print(f"  license: {license_value}")
             approved = _is_approved_source(ch)
@@ -197,12 +222,23 @@ def run_pipeline(config):
                 st.mark_seen(video["id"])
                 continue
 
-            try:
-                path = downloader.download(url, out_dir, cookies_file=cookies_file, timeout=download_timeout)
-            except Exception as e:
-                if _is_fatal_error(e):
-                    raise FatalPipelineError(f"{video['id']}: {e}") from e
-                raise
+            path = None
+            dl_err = None
+            while True:
+                try:
+                    path = downloader.download(url, out_dir, cookies_file=cookies_file, timeout=download_timeout)
+                    break
+                except Exception as e:
+                    if downloader.is_stale_cookies_error(e) and cookies_file is not None:
+                        print("COOKIES_CONTENT refresh needed")
+                        cookies_file = None
+                        continue
+                    dl_err = e
+                    break
+            if dl_err is not None:
+                if _is_fatal_error(dl_err):
+                    raise FatalPipelineError(f"{video['id']}: {dl_err}") from dl_err
+                raise dl_err
             print(f"  downloaded: {path}")
 
             # Real value: intro/outro/watermark via ffmpeg.
