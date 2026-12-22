@@ -22,9 +22,8 @@ MAX_METADATA_FAILURES = 5
 METADATA_RETRY_LIMIT = 5
 
 # Egress fallback chain used for metadata + download.
-# (a) direct + PO token, (b) WARP + PO token (ambient network),
-# (c) cookies (only when fresh and valid).
-EGRESS_MODES = ["direct", "warp", "cookies"]
+# cookies first (fresh browser cookies bypass bot check), then direct.
+EGRESS_MODES = ["cookies", "direct"]
 EGRESS_FALLBACKS = EGRESS_MODES
 EGRESS_CHAIN = EGRESS_MODES
 EGRESS_ORDER = EGRESS_MODES
@@ -32,11 +31,9 @@ EGRESS_STRATEGIES = EGRESS_MODES
 EGRESS_FALLBACK_CHAIN = EGRESS_MODES
 
 def egress_fallback_chain(cookies_file=None):
-    modes = ["direct", "warp"]
     if cookies_file:
-        modes = modes + ["cookies"]
-    # collapse direct+warp at code level (both use no cookies) but keep label
-    return ["direct"] + (['cookies'] if cookies_file else [])
+        return ["cookies", "direct"]
+    return ["direct"]
 
 def get_egress_fallbacks(cookies_file=None):
     return egress_fallback_chain(cookies_file)
@@ -207,15 +204,14 @@ def run_pipeline(config):
             info = None
             meta_err = None
             dl_cookies = None
-            egress_list = ["direct"]
-            if cookies_file:
-                egress_list = egress_list + ["cookies"]
+            egress_list = egress_fallback_chain(cookies_file)
             for _eg in egress_list:
                 cf = cookies_file if _eg == "cookies" else None
                 try:
                     info = downloader.fetch_info(url, cookies_file=cf, timeout=download_timeout)
                     dl_cookies = cf
                     meta_err = None
+                    print(f"  [egress] metadata passed: {_eg}")
                     break
                 except Exception as e:
                     if downloader.is_stale_cookies_error(e) and cf is not None:

@@ -22,6 +22,12 @@ def test_stale_cookie_detection():
     assert downloader.is_stale_cookies_error("Sign in to confirm you're not a bot.") is False
 
 
+def test_cookies_first_egress_order():
+    assert pipeline.egress_fallback_chain(cookies_file="cookies.txt") == ["cookies", "direct"]
+    assert pipeline.egress_fallback_chain(cookies_file=None) == ["direct"]
+    assert pipeline.egress_modes(cookies_file="cookies.txt")[0] == "cookies"
+
+
 def test_multi_candidate_metadata_retry():
     d = tempfile.mkdtemp()
     st_dir = os.path.join(d, "state")

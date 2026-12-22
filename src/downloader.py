@@ -25,7 +25,7 @@ CLIENT_FALLBACKS = [
     "mweb,tv,web_safari",
 ]
 
-EGRESS_MODES = ["direct", "warp", "cookies"]
+EGRESS_MODES = ["cookies", "direct"]
 EGRESS_FALLBACKS = EGRESS_MODES
 EGRESS_CHAIN = EGRESS_MODES
 EGRESS_ORDER = EGRESS_MODES
@@ -375,6 +375,7 @@ def download(video_url, out_dir, cookies_file=None, max_height=None, timeout=Non
             last_err = e
             # Stale cookies: propagate so pipeline can disable cookies.
             if is_stale_cookies_error(e):
+                print("COOKIES_CONTENT refresh needed")
                 raise
             # Log retry reason.
             reason = str(e).strip().splitlines()[-1] if str(e).strip() else "unknown"
@@ -417,6 +418,7 @@ def fetch_info(video_url, cookies_file=None, timeout=None, impersonate=IMPERSONA
             err = RuntimeError(f"yt-dlp metadata failed: {proc.stderr.strip() or proc.stdout.strip()}")
             last_err = err
             if is_stale_cookies_error(proc.stderr or proc.stdout):
+                print("COOKIES_CONTENT refresh needed")
                 raise err
             reason = (proc.stderr.strip() or proc.stdout.strip()).splitlines()[-1] if (proc.stderr.strip() or proc.stdout.strip()) else "unknown"
             is_last = (ci == len(clients) - 1)
