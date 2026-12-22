@@ -3,4 +3,5 @@ google-auth>=2.20.0
 google-auth-oauthlib>=1.0.0
 isodate>=0.6.1
 yt-dlp>=2024.0.0
+bgutil-ytdlp-pot-provider>=2.0.0
 pytest>=7.0.0
