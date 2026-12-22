@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+downloads/
+state/downloads/
+*.mp4
+*.webm
+*.part
+cookies*.txt
+.env
+.DS_Store
+.pytest_cache/
