@@ -12,7 +12,7 @@ def test_impersonate_option_builder():
 
 
 def test_client_fallback_order():
-    assert downloader.CLIENT_FALLBACKS[0] == "tv,web_safari,mweb"
+    assert downloader.CLIENT_FALLBACKS[0] == "mweb,tv,web_safari"
     assert downloader.CLIENT_FALLBACKS[1] == "web"
     assert downloader.get_client_fallbacks() == downloader.CLIENT_FALLBACKS
 
