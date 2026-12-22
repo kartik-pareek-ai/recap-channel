@@ -32,7 +32,7 @@ jobs:
       - name: Download wgcf
         run: |
           set -e
-          WGCF_VERSION=$(curl -s https://api.github.com/repos/ViRb3/wgcf/releases/latest | jq -r .tag_name)
+          WGCF_VERSION=v2.3.1
           echo "wgcf version: $WGCF_VERSION"
           sudo curl -fsSL -o /usr/local/bin/wgcf "https://github.com/ViRb3/wgcf/releases/download/${WGCF_VERSION}/wgcf_${WGCF_VERSION#v}_linux_amd64"
           sudo chmod +x /usr/local/bin/wgcf
