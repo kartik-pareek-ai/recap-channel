@@ -70,6 +70,10 @@ def parse_args(argv=None):
     p.add_argument("--dry-run", action="store_true", help="Do not download/upload; just pick and print")
     p.add_argument("--min-duration", type=int, default=20 * 60, help="Min duration seconds (default 1200)")
     p.add_argument("--max-duration", type=int, default=4 * 60 * 60, help="Max duration seconds (default 14400)")
+    p.add_argument("--download-timeout", type=int, default=1800,
+                   help="Per-download timeout seconds (default 1800)")
+    p.add_argument("--deadline", type=int, default=18000,
+                   help="Overall pipeline deadline seconds (default 18000)")
     p.add_argument("--state-dir", default="state", help="State directory (default: state)")
     p.add_argument("--out-dir", default=None, help="Download output directory")
     p.add_argument("--privacy", default=os.environ.get("PRIVACY_STATUS", "public"),
@@ -97,6 +101,8 @@ def main(argv=None):
         "out_dir": args.out_dir or os.path.join(args.state_dir, "downloads"),
         "cookies_file": prepare_cookies_file(),
         "privacy": args.privacy,
+        "download_timeout": args.download_timeout,
+        "deadline_seconds": args.deadline,
     }
     summary = pipeline.run_pipeline(config)
     print("\n=== SUMMARY ===")

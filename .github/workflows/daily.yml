@@ -40,6 +40,7 @@ on:
 jobs:
   upload:
     runs-on: ubuntu-latest
+    timeout-minutes: 330
     permissions:
       contents: write
     steps:
@@ -86,6 +87,7 @@ jobs:
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
           if [ -n "${{ github.event.inputs.min_duration }}" ]; then ARGS="$ARGS --min-duration ${{ github.event.inputs.min_duration }}"; fi
           if [ -n "${{ github.event.inputs.max_duration }}" ]; then ARGS="$ARGS --max-duration ${{ github.event.inputs.max_duration }}"; fi
+          ARGS="$ARGS --download-timeout 1800 --deadline 17400"
           python -m src.cli $ARGS
 
       - name: Commit state

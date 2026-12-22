@@ -15,12 +15,18 @@ def _cookies_args(cookies_file=None):
     return args
 
 
-def download(video_url, out_dir, cookies_file=None, max_height=None):
+DEFAULT_DOWNLOAD_TIMEOUT = 1800
+DEFAULT_METADATA_TIMEOUT = 300
+
+
+def download(video_url, out_dir, cookies_file=None, max_height=None, timeout=None):
     """Download the video and return the path to the resulting file.
 
     Uses yt-dlp with a single best format to avoid re-encoding. Returns the
     downloaded file path.
     """
+    if timeout is None:
+        timeout = DEFAULT_DOWNLOAD_TIMEOUT
     os.makedirs(out_dir, exist_ok=True)
     out_template = os.path.join(out_dir, "%(id)s.%(ext)s")
     cmd = [
@@ -37,7 +43,10 @@ def download(video_url, out_dir, cookies_file=None, max_height=None):
         cmd += ["-S", f"res:{max_height}"]
     cmd.append(video_url)
 
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"yt-dlp timed out after {timeout}s")
     if proc.returncode != 0:
         raise RuntimeError(f"yt-dlp failed: {proc.stderr.strip() or proc.stdout.strip()}")
 
@@ -58,11 +67,13 @@ def download(video_url, out_dir, cookies_file=None, max_height=None):
     return path
 
 
-def fetch_info(video_url, cookies_file=None):
+def fetch_info(video_url, cookies_file=None, timeout=None):
     """Fetch yt-dlp metadata for a video without downloading it.
 
     Returns the parsed info dict, including the 'license' field.
     """
+    if timeout is None:
+        timeout = DEFAULT_METADATA_TIMEOUT
     cmd = [
         "yt-dlp",
         "--dump-json",
@@ -73,7 +84,10 @@ def fetch_info(video_url, cookies_file=None):
     ]
     cmd += _cookies_args(cookies_file)
     cmd.append(video_url)
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"yt-dlp metadata timed out after {timeout}s")
     if proc.returncode != 0:
         raise RuntimeError(f"yt-dlp metadata failed: {proc.stderr.strip() or proc.stdout.strip()}")
     text = proc.stdout.strip()

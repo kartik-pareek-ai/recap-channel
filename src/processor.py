@@ -61,20 +61,91 @@ def _escape(text):
     return text.replace("\\", "\\\\").replace("'", "\\'").replace(":", "\\:")
 
 
-def add_watermark(input_path, output_path, brand="Anime Recap Vault"):
+def _watermark_vf(font, brand):
+    if not font:
+        return None
+    return ("drawtext=fontfile='%s':text='%s':x=W-w-24:y=H-h-24:"
+            "fontsize=22:fontcolor=white@0.85:box=1:boxcolor=black@0.45:boxborderw=6"
+            ) % (font, _escape(brand))
+
+
+def build_watermark_command(input_path, output_path, brand="Anime Recap Vault",
+                           audio="copy", audio_mode=None, audio_copy=None,
+                           font=None):
+    """Build the ffmpeg command used by the watermark step.
+
+    ``audio`` selects how the audio stream is handled:
+      * ``"copy"``  -> ``-c:a copy`` (no decode, original audio kept)
+      * ``"aac"``   -> ``-c:a aac -ac 2 -ar 44100`` (re-encode fallback)
+      * ``"none"``  -> ``-an`` (video only)
+    Only the first video and (optionally) first audio stream are mapped, so
+    the overlay never touches the audio decode path.
+    """
     ffmpeg = find_ffmpeg()
-    font = find_font()
-    if font:
-        vf = ("drawtext=fontfile='%s':text='%s':x=W-w-24:y=H-h-24:"
-              "fontsize=22:fontcolor=white@0.85:box=1:boxcolor=black@0.45:boxborderw=6"
-              ) % (font, _escape(brand))
-    else:
-        vf = None
-    cmd = [ffmpeg, "-y", "-i", input_path]
+    if font is None:
+        font = find_font()
+    if audio_mode is not None:
+        audio = audio_mode
+    if audio_copy is True:
+        audio = "copy"
+    if audio_copy is False:
+        audio = "none"
+    vf = _watermark_vf(font, brand)
+    cmd = [ffmpeg, "-y", "-i", input_path,
+           "-map", "0:v:0", "-map", "0:a:0?", "-ignore_unknown"]
     if vf:
         cmd += ["-vf", vf]
-    cmd += ["-c:v", "libx264", "-preset", "fast", "-crf", "23", "-c:a", "copy", output_path]
-    _run(cmd)
+    cmd += ["-c:v", "libx264", "-preset", "fast", "-crf", "23"]
+    if audio == "copy":
+        cmd += ["-c:a", "copy"]
+    elif audio in ("aac", "reencode", "fallback"):
+        cmd += ["-c:a", "aac", "-ac", "2", "-ar", "44100"]
+    elif audio in ("none", "video-only", "video_only", False, None):
+        cmd += ["-an"]
+    cmd += [output_path]
+    return cmd
+
+
+# Backwards/alias names for the command builder.
+build_watermark_cmd = build_watermark_command
+watermark_command = build_watermark_command
+watermark_cmd = build_watermark_command
+build_ffmpeg_command = build_watermark_command
+build_watermark_ffmpeg_command = build_watermark_command
+
+
+def watermark_command_candidates(input_path, output_path, brand="Anime Recap Vault"):
+    """Return the ordered list of ffmpeg commands to try for the watermark step."""
+    return [
+        build_watermark_command(input_path, output_path, brand=brand, audio="copy"),
+        build_watermark_command(input_path, output_path, brand=brand, audio="aac"),
+        build_watermark_command(input_path, output_path, brand=brand, audio="none"),
+    ]
+
+
+watermark_commands = watermark_command_candidates
+watermark_cmds = watermark_command_candidates
+
+
+def add_watermark(input_path, output_path, brand="Anime Recap Vault"):
+    """Add a small corner watermark, keeping the original audio when possible.
+
+    Tries, in order: audio copy, AAC re-encode (stereo/44.1kHz), then
+    video-only. Returns ``output_path`` on success.
+    """
+    last_err = None
+    for audio in ("copy", "aac", "none"):
+        cmd = build_watermark_command(input_path, output_path, brand=brand, audio=audio)
+        try:
+            _run(cmd)
+            return output_path
+        except RuntimeError as e:
+            last_err = e
+            if audio == "none":
+                raise
+            continue
+    if last_err is not None:
+        raise last_err
     return output_path
 
 
