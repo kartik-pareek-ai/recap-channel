@@ -5,7 +5,9 @@ import random
 import shutil
 
 from . import channels as ch_mod
+from . import description as desc_mod
 from . import downloader
+from . import processor
 from . import state as state_mod
 from . import youtube_api
 
@@ -81,53 +83,127 @@ def run_pipeline(config):
         return summary
 
     random.shuffle(pool)
-    picked = pool[:count]
+    # Prefer varied sources: pick at most one per channel first.
+    picked = []
+    seen_channels = set()
+    for v in pool:
+        ch_key = v["_channel"].get("key")
+        if ch_key in seen_channels:
+            continue
+        picked.append(v)
+        seen_channels.add(ch_key)
+        if len(picked) >= count:
+            break
+    if len(picked) < count:
+        for v in pool:
+            if v in picked:
+                continue
+            picked.append(v)
+            if len(picked) >= count:
+                break
     summary["picked"] = len(picked)
 
     for video in picked:
         ch = video["_channel"]
-        credit = ch["credit"]
         title = video["title"]
-        description = (video.get("description") or "").rstrip()
-        if description:
-            description = description + "\n\nVideo by " + credit
-        else:
-            description = "Video by " + credit
-
         print(f"\nProcessing: {title} ({video['id']}) from {ch['name']} ({video['duration']}s)")
 
         if dry_run:
             print(f"  [dry-run] would upload title: {title}")
-            print(f"  [dry-run] credit line: Video by {credit}")
             summary["uploads"].append({"source_video_id": video["id"], "status": "dry-run"})
             continue
 
         try:
+            # Verify CC BY license at download time via yt-dlp metadata.
             url = downloader.video_url(video["id"])
+            info = downloader.fetch_info(url, cookies_file=cookies_file)
+            license_value = info.get("license")
+            print(f"  license: {license_value}")
+            if not downloader.is_cc_by_license(license_value):
+                msg = f"{video['id']}: skipped, not CC BY (license={license_value!r})"
+                print(f"  [skip] {msg}")
+                summary.setdefault("skipped", []).append(msg)
+                st.mark_seen(video["id"])
+                continue
+
             path = downloader.download(url, out_dir, cookies_file=cookies_file)
             print(f"  downloaded: {path}")
+
+            # Real value: intro/outro/watermark via ffmpeg.
+            final_path = os.path.join(out_dir, video["id"] + "_final.mp4")
+            processor.process_video(path, final_path, ch["name"])
+            print(f"  processed: {final_path}")
+
+            channel_id = video.get("channel_id") or ch.get("id")
+            channel_url = (f"https://www.youtube.com/channel/{channel_id}" if channel_id
+                          else f"https://www.youtube.com/@{ch.get('handle','').lstrip('@')}")
+            source_url = url
+            creator = video.get("channel_title") or ch["name"]
+            new_title = desc_mod.build_title(video["title"], append_brand=True)
+            new_description = desc_mod.build_description(
+                video.get("description", ""), ch["name"], channel_url,
+                video["title"], creator=creator, source_url=source_url,
+                tags=video.get("tags"),
+            )
+
             uploaded_id = youtube_api.upload_video(
-                service, path, title, description,
+                service, final_path, new_title, new_description,
                 tags=video.get("tags"), category_id=video.get("category_id"),
                 privacy=privacy,
             )
             print(f"  uploaded: https://www.youtube.com/watch?v={uploaded_id}")
+
+            # Thumbnail
+            try:
+                thumb_path = os.path.join(out_dir, video["id"] + "_thumb.jpg")
+                processor.extract_thumbnail(final_path, thumb_path, ch["name"], time_sec=30)
+                youtube_api.set_thumbnail(service, uploaded_id, thumb_path)
+                print("  thumbnail set")
+                try:
+                    os.remove(thumb_path)
+                except OSError:
+                    pass
+            except Exception as te:
+                print(f"  [warn] thumbnail failed: {te}")
+
+            # Pinned comment
+            try:
+                comment_text = desc_mod.build_pinned_comment(ch["name"], source_url)
+                youtube_api.post_comment(service, uploaded_id, comment_text)
+                print("  comment posted")
+            except Exception as ce:
+                print(f"  [warn] comment failed: {ce}")
+
             entry = {
                 "source_video_id": video["id"],
                 "source_channel": ch["name"],
                 "source_channel_key": ch["key"],
                 "uploaded_video_id": uploaded_id,
-                "title": title,
+                "title": new_title,
                 "duration": video["duration"],
+                "license": license_value,
+                "license_check_date": None,
             }
+            from datetime import datetime, timezone
+            entry["license_check_date"] = datetime.now(timezone.utc).isoformat()
             st.record_upload(entry)
+            st.record_manifest({
+                "source_url": source_url,
+                "title": video["title"],
+                "channel": ch["name"],
+                "license": license_value,
+                "license_check_date": entry["license_check_date"],
+                "source_video_id": video["id"],
+                "uploaded_video_id": uploaded_id,
+            })
             summary["uploads"].append(entry)
             summary["uploaded"] += 1
             # cleanup
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+            for p in (path, final_path):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
         except Exception as e:
             msg = f"{video['id']}: {e}"
             print(f"  [error] {msg}")

@@ -1,5 +1,6 @@
 import os
 import tempfile
+import random
 
 from unittest.mock import patch, MagicMock
 
@@ -58,6 +59,7 @@ def test_run_pipeline_dry_run_does_not_upload():
     assert summary["uploaded"] == 0
     assert summary["dry_run"] is True
     assert summary["picked"] == 1
+    # state not mutated for dry run
     st2 = state_mod.State(os.path.join(st_dir, "seen.json"), os.path.join(st_dir, "uploads.json"))
     assert "v1" not in st2.seen
 
@@ -70,8 +72,12 @@ def test_run_pipeline_uploads_and_records():
     vids = [_fake_video("v2", 1500)]
     with patch("src.pipeline.youtube_api.list_channel_videos", return_value=vids), \
          patch("src.pipeline.random.shuffle", side_effect=lambda x: None), \
+         patch("src.pipeline.downloader.fetch_info", return_value={"license": "Creative Commons Attribution license (reuse allowed)"}), \
          patch("src.pipeline.downloader.download", return_value="/tmp/fake.mp4"), \
-         patch("src.pipeline.youtube_api.upload_video", return_value="UP1"):
+         patch("src.pipeline.processor.process_video", return_value="/tmp/fake_final.mp4"), \
+         patch("src.pipeline.youtube_api.upload_video", return_value="UP1"), \
+         patch("src.pipeline.youtube_api.set_thumbnail", return_value=None), \
+         patch("src.pipeline.youtube_api.post_comment", return_value=None):
         summary = pipeline.run_pipeline({
             "service": MagicMock(),
             "source_keys": [ch["key"]],
@@ -100,6 +106,7 @@ def test_run_pipeline_failure_marks_seen():
     vids = [_fake_video("v3", 1500)]
     with patch("src.pipeline.youtube_api.list_channel_videos", return_value=vids), \
          patch("src.pipeline.random.shuffle", side_effect=lambda x: None), \
+         patch("src.pipeline.downloader.fetch_info", return_value={"license": "Creative Commons Attribution license (reuse allowed)"}), \
          patch("src.pipeline.downloader.download", side_effect=RuntimeError("boom")):
         summary = pipeline.run_pipeline({
             "service": MagicMock(),

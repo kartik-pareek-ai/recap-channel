@@ -118,3 +118,29 @@ def upload_video(service, file_path, title, description, tags=None, category_id=
     while response is None:
         status, response = req.next_chunk()
     return response.get("id")
+
+
+def set_thumbnail(service, video_id, file_path):
+    """Upload a thumbnail image for a video."""
+    media = MediaFileUpload(file_path)
+    req = service.thumbnails().set(videoId=video_id, media_body=media)
+    return req.execute()
+
+
+def post_comment(service, video_id, text):
+    """Post a top-level comment on a video. Returns the comment id (or None)."""
+    body = {
+        "snippet": {
+            "videoId": video_id,
+            "topLevelComment": {
+                "snippet": {
+                    "textOriginal": text,
+                }
+            },
+        }
+    }
+    resp = service.commentThreads().insert(part="snippet", body=body).execute()
+    try:
+        return resp["snippet"]["topLevelComment"]["id"]
+    except Exception:
+        return None

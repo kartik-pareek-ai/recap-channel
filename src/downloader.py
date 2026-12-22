@@ -1,7 +1,11 @@
 """Download a source video with yt-dlp, keeping the original file unchanged."""
 
+import json
 import os
 import subprocess
+
+
+CC_BY_LICENSE = "Creative Commons Attribution license (reuse allowed)"
 
 
 def _cookies_args(cookies_file=None):
@@ -51,6 +55,49 @@ def download(video_url, out_dir, cookies_file=None, max_height=None):
             raise RuntimeError("Downloaded file not found")
         path = files[0]
     return path
+
+
+def fetch_info(video_url, cookies_file=None):
+    """Fetch yt-dlp metadata for a video without downloading it.
+
+    Returns the parsed info dict, including the 'license' field.
+    """
+    cmd = [
+        "yt-dlp",
+        "--dump-json",
+        "--no-download",
+        "--no-playlist",
+        "--skip-download",
+    ]
+    cmd += _cookies_args(cookies_file)
+    cmd.append(video_url)
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"yt-dlp metadata failed: {proc.stderr.strip() or proc.stdout.strip()}")
+    text = proc.stdout.strip()
+    if not text:
+        raise RuntimeError("yt-dlp returned no metadata")
+    # yt-dlp may print multiple JSON objects; take the last non-empty line.
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    last = lines[-1]
+    try:
+        return json.loads(last)
+    except json.JSONDecodeError:
+        # Try parsing the whole output as a single JSON object.
+        return json.loads(text)
+
+
+def is_cc_by_license(license_value):
+    """Return True only when the license is confirmed as CC BY (reuse allowed)."""
+    if not license_value or not isinstance(license_value, str):
+        return False
+    norm = license_value.strip().lower()
+    # Accept the exact yt-dlp value and common variants.
+    if "creative commons" in norm and "attribution" in norm and "reuse allowed" in norm:
+        return True
+    if norm in ("creative common", "creative_common", "cc-by", "cc by", "cc-by-4.0"):
+        return True
+    return False
 
 
 def video_url(video_id):
