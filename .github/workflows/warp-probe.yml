@@ -42,19 +42,17 @@ jobs:
         run: |
           set -e
           mkdir -p /tmp/warp && cd /tmp/warp
-          wgcf register --accept-tos
-          wgcf generate
-          echo "--- profile ---"
-          cat wgcf-profile.conf
+          wgcf register --accept-tos >/tmp/reg.out 2>&1
+          wgcf generate >/tmp/gen.out 2>&1
+          echo "warp registered+generated"
           sudo cp wgcf-profile.conf /etc/wireguard/wgcf.conf
 
       - name: Bring up WARP
         run: |
           set -e
-          sudo wg-quick up wgcf
+          sudo wg-quick up wgcf >/tmp/wgup.out 2>&1
           sleep 5
           echo "after: $(curl -s https://ifconfig.me)"
-          sudo wg show
 
       - name: Start PO token provider
         run: |
