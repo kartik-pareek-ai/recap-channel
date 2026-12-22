@@ -19,7 +19,7 @@ jobs:
         run: |
           pip install -q -U "yt-dlp[default]" bgutil-ytdlp-pot-provider
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg wireguard-tools curl
+          sudo apt-get install -y -qq ffmpeg wireguard-tools curl jq
 
       - name: Install Deno
         uses: denoland/setup-deno@v2
@@ -33,8 +33,11 @@ jobs:
       - name: Install wgcf and bring up WARP
         run: |
           set -e
-          sudo curl -fsSL -o /usr/local/bin/wgcf https://github.com/ViRb3/wgcf/releases/latest/download/wgcf_linux_amd64
+          WGCF_VERSION=$(curl -s https://api.github.com/repos/ViRb3/wgcf/releases/latest | jq -r .tag_name)
+          echo "wgcf version: $WGCF_VERSION"
+          sudo curl -fsSL -o /usr/local/bin/wgcf "https://github.com/ViRb3/wgcf/releases/download/${WGCF_VERSION}/wgcf_${WGCF_VERSION#v}_linux_amd64"
           sudo chmod +x /usr/local/bin/wgcf
+          wgcf --version
           mkdir -p /tmp/warp && cd /tmp/warp
           wgcf register --accept-tos || true
           wgcf generate
@@ -42,6 +45,7 @@ jobs:
           sudo wg-quick up wgcf
           sleep 5
           echo "after: $(curl -s https://ifconfig.me)"
+          sudo wg show || true
 
       - name: Start PO token provider
         run: |
