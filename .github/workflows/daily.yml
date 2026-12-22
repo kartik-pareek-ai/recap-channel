@@ -15,7 +15,7 @@ on:
         required: false
         default: "en"
         type: choice
-        options: ["en", "hi", "all"]
+        options: [en, hi, all]
       count:
         description: "Number of videos to upload"
         required: false
@@ -105,10 +105,5 @@ jobs:
             echo "No state changes to commit"
           else
             git commit -m "chore: update seen list and upload log"
-            git add state/ || true
-            if git diff --cached --quiet; then
-              echo "No state changes to commit"
-            else
-              git commit -m "chore: update seen list and upload log"
-              git push
-            fi
+            git push
+          fi
