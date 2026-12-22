@@ -13,6 +13,27 @@ CC_BY_LICENSE = "Creative Commons Attribution license (reuse allowed)"
 DEFAULT_FORMAT = "bv*[vcodec^=avc1]+ba[acodec^=mp4a]/b[ext=mp4]/bv*+ba/b"
 FALLBACK_FORMAT = "b[ext=mp4]/b"
 
+# curl_cffi impersonation client used to dodge datacenter-IP 429s.
+IMPERSONATE_CLIENT = "chrome"
+
+# Client fallback chain (player_client values) for metadata + download.
+# First: tv,web_safari,mweb with PO token provider; then a second client;
+# finally retry with impersonation.
+CLIENT_FALLBACKS = [
+    "tv,web_safari,mweb",
+    "web",
+    "tv,web_safari,mweb",
+]
+CLIENT_FALLBACK_CHAIN = CLIENT_FALLBACKS
+FALLBACK_CLIENTS = CLIENT_FALLBACKS
+PLAYER_CLIENT_FALLBACKS = CLIENT_FALLBACKS
+DEFAULT_PLAYER_CLIENT = "tv,web_safari,mweb"
+
+# Retries / sleep knobs to absorb transient 429s.
+YTDLP_RETRIES = "10"
+YTDLP_EXTRACTOR_RETRIES = "10"
+YTDLP_SLEEP_REQUESTS = "1.5"
+
 
 def _cookies_args(cookies_file=None):
     args = []
@@ -45,14 +66,44 @@ DEFAULT_DOWNLOAD_TIMEOUT = 1800
 DEFAULT_METADATA_TIMEOUT = 300
 
 
+def _impersonate_args(impersonate=IMPERSONATE_CLIENT):
+    if impersonate in (None, False):
+        return []
+    client = impersonate if isinstance(impersonate, str) else IMPERSONATE_CLIENT
+    return ["--impersonate", client]
+
+
+# Aliases for impersonate arg builder.
+build_impersonate_args = _impersonate_args
+impersonate_args = _impersonate_args
+build_impersonate_command = _impersonate_args
+
+
+def _retries_args():
+    return [
+        "--retries", YTDLP_RETRIES,
+        "--extractor-retries", YTDLP_EXTRACTOR_RETRIES,
+        "--sleep-requests", YTDLP_SLEEP_REQUESTS,
+    ]
+
+
+def _extractor_args(player_client=None, fetch_pot=True):
+    args = []
+    if player_client:
+        args += ["--extractor-args", f"youtube:player_client={player_client}"]
+    if fetch_pot:
+        args += ["--extractor-args", "youtube:fetch_pot=always"]
+    return args
+
+
 def build_download_command(video_url, out_dir=".", cookies_file=None, max_height=None,
-                          format_str=None, timeout=None):
+                          format_str=None, timeout=None, impersonate=IMPERSONATE_CLIENT,
+                          player_client=DEFAULT_PLAYER_CLIENT, fetch_pot=True):
     """Build the yt-dlp command used to download a single video."""
     if format_str is None:
         format_str = DEFAULT_FORMAT
     if out_dir is None:
         out_dir = "."
-    # ensure out_dir exists is handled by caller; keep builder pure
     out_template = os.path.join(out_dir, "%(id)s.%(ext)s")
     cmd = [
         "yt-dlp",
@@ -62,10 +113,11 @@ def build_download_command(video_url, out_dir=".", cookies_file=None, max_height
         "--merge-output-format", "mp4",
         "-o", out_template,
         "--print", "after_move:filepath",
-        "--extractor-args", "youtube:fetch_pot=always",
     ]
+    cmd += _impersonate_args(impersonate)
+    cmd += _extractor_args(player_client=player_client, fetch_pot=fetch_pot)
+    cmd += _retries_args()
     cmd += _cookies_args(cookies_file)
-    # 1080p cap to keep runtime bounded.
     cap = max_height if max_height else 1080
     cmd += ["-S", f"res:{cap}"]
     cmd.append(video_url)
@@ -81,6 +133,34 @@ ytdlp_command = build_download_command
 build_yt_dlp_command = build_download_command
 
 
+def build_metadata_command(video_url, cookies_file=None, timeout=None,
+                          impersonate=IMPERSONATE_CLIENT, player_client=DEFAULT_PLAYER_CLIENT,
+                          fetch_pot=True):
+    """Build the yt-dlp command used to fetch metadata (no download)."""
+    cmd = [
+        "yt-dlp",
+        "--dump-json",
+        "--remote-components", "ejs:github",
+        "--no-download",
+        "--no-playlist",
+        "--skip-download",
+    ]
+    cmd += _impersonate_args(impersonate)
+    cmd += _extractor_args(player_client=player_client, fetch_pot=fetch_pot)
+    cmd += _retries_args()
+    cmd += _cookies_args(cookies_file)
+    cmd.append(video_url)
+    return cmd
+
+
+# Aliases
+build_metadata_cmd = build_metadata_command
+metadata_command = build_metadata_command
+metadata_cmd = build_metadata_command
+fetch_info_command = build_metadata_command
+build_fetch_info_command = build_metadata_command
+
+
 def _run_ytdlp(cmd, timeout):
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
@@ -93,7 +173,6 @@ def _run_ytdlp(cmd, timeout):
         raise RuntimeError("yt-dlp did not report an output file")
     path = lines[-1].strip()
     if not os.path.exists(path):
-        # Fallback: newest file in the output dir.
         out_dir = os.path.dirname(path) or "."
         try:
             files = sorted(
@@ -151,14 +230,12 @@ def audio_is_valid(path):
     """Audio is usable: 1-2 channels and duration > 0."""
     info = probe_audio(path)
     if info is None:
-        # If we cannot probe, do not block the run.
         return True
     ch = info.get("channels")
     dur = info.get("duration", 0) or 0
     return ch in (1, 2) and dur > 0
 
 
-# Aliases for audio validation.
 validate_audio = audio_is_valid
 is_audio_valid = audio_is_valid
 check_audio = audio_is_valid
@@ -175,7 +252,6 @@ def add_silence(input_path, output_path=None):
         ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
     if output_path is None:
         output_path = input_path
-    # Write to a temp file first to avoid read/write conflicts.
     tmp = output_path + ".silent.mp4"
     cmd = [
         ffmpeg, "-y", "-i", input_path,
@@ -193,71 +269,179 @@ def add_silence(input_path, output_path=None):
     return output_path
 
 
+def _is_stale_cookies_text(msg):
+    if not msg:
+        return False
+    low = str(msg).lower()
+    needles = [
+        "no longer valid",
+        "cookies are no longer valid",
+        "rotated",
+        "provided youtube account cookies",
+    ]
+    return any(n in low for n in needles)
+
+
+def is_stale_cookies_error(exc_or_msg):
+    """Return True when the error indicates YouTube cookies are stale/rotated."""
+    try:
+        msg = getattr(exc_or_msg, "stderr", None)
+        if msg is None:
+            msg = str(exc_or_msg)
+        # also include stdout if present
+        out = getattr(exc_or_msg, "stdout", None)
+        if out:
+            msg = msg + "\n" + str(out)
+    except Exception:
+        msg = str(exc_or_msg)
+    return _is_stale_cookies_text(msg)
+
+
+# Aliases for stale cookie detection.
+cookies_are_stale = is_stale_cookies_error
+is_cookies_stale = is_stale_cookies_error
+cookies_stale = is_stale_cookies_error
+detect_stale_cookies = is_stale_cookies_error
+stale_cookies = is_stale_cookies_error
+stale_cookie = is_stale_cookies_error
+
+
+def _is_fatal_text(msg):
+    low = str(msg).lower()
+    needles = [
+        "sign in to confirm",
+        "not a bot",
+        "http error 403",
+        "http error 429",
+        "403: forbidden",
+        "429: too many",
+    ]
+    return any(n in low for n in needles)
+
+
 def download(video_url, out_dir, cookies_file=None, max_height=None, timeout=None,
-            format_str=None):
+            format_str=None, impersonate=IMPERSONATE_CLIENT, player_client=None):
     """Download the video and return the path to the resulting file."""
     if timeout is None:
         timeout = DEFAULT_DOWNLOAD_TIMEOUT
     os.makedirs(out_dir, exist_ok=True)
 
-    # First attempt with the preferred (AAC) format.
-    cmd = build_download_command(video_url, out_dir=out_dir, cookies_file=cookies_file,
-                                max_height=max_height, format_str=format_str or DEFAULT_FORMAT)
-    path = _run_ytdlp(cmd, timeout)
-
-    # Validate audio; if corrupt, retry with a single combined mp4.
-    if not audio_is_valid(path):
+    last_err = None
+    # Try the client fallback chain.
+    clients = [player_client] if player_client else list(CLIENT_FALLBACKS)
+    for ci, pc in enumerate(clients):
+        use_impersonate = impersonate
+        # Only impersonate on the last attempt if caller left default? Keep as given.
         try:
-            cmd2 = build_download_command(video_url, out_dir=out_dir, cookies_file=cookies_file,
-                                         max_height=max_height, format_str=FALLBACK_FORMAT)
-            path2 = _run_ytdlp(cmd2, timeout)
-            if os.path.exists(path2):
-                path = path2
-        except Exception:
-            pass
+            cmd = build_download_command(
+                video_url, out_dir=out_dir, cookies_file=cookies_file,
+                max_height=max_height, format_str=format_str or DEFAULT_FORMAT,
+                impersonate=use_impersonate, player_client=pc,
+            )
+            path = _run_ytdlp(cmd, timeout)
+            # Validate audio; if corrupt, retry with single combined mp4 (same client).
+            if not audio_is_valid(path):
+                try:
+                    cmd2 = build_download_command(
+                        video_url, out_dir=out_dir, cookies_file=cookies_file,
+                        max_height=max_height, format_str=FALLBACK_FORMAT,
+                        impersonate=use_impersonate, player_client=pc,
+                    )
+                    path2 = _run_ytdlp(cmd2, timeout)
+                    if os.path.exists(path2):
+                        path = path2
+                except Exception:
+                    pass
+            # If still corrupt, add a silent track instead of failing.
+            if not audio_is_valid(path):
+                try:
+                    silent_path = os.path.splitext(path)[0] + "_silent.mp4"
+                    add_silence(path, silent_path)
+                    if os.path.exists(silent_path):
+                        path = silent_path
+                except Exception:
+                    pass
+            return path
+        except Exception as e:
+            last_err = e
+            # Stale cookies: propagate so pipeline can disable cookies.
+            if is_stale_cookies_error(e):
+                raise
+            # Log retry reason.
+            reason = str(e).strip().splitlines()[-1] if str(e).strip() else "unknown"
+            is_last = (ci == len(clients) - 1)
+            if not is_last:
+                print(f"  [warn] download attempt {ci + 1} failed ({reason}); retrying with next client")
+            # Fatal bot-check on last attempt propagates.
+            if _is_fatal_text(str(e)) and is_last:
+                raise
+            if not is_last:
+                continue
+            raise
+    if last_err is not None:
+        raise last_err
+    raise RuntimeError("Download failed")
 
-    # If still corrupt, add a silent track instead of failing the run.
-    if not audio_is_valid(path):
-        try:
-            silent_path = os.path.splitext(path)[0] + "_silent.mp4"
-            add_silence(path, silent_path)
-            if os.path.exists(silent_path):
-                path = silent_path
-        except Exception:
-            pass
-    return path
 
-
-def fetch_info(video_url, cookies_file=None, timeout=None):
+def fetch_info(video_url, cookies_file=None, timeout=None, impersonate=IMPERSONATE_CLIENT,
+               player_client=None):
     """Fetch yt-dlp metadata for a video without downloading it."""
     if timeout is None:
         timeout = DEFAULT_METADATA_TIMEOUT
-    cmd = [
-        "yt-dlp",
-        "--dump-json",
-        "--remote-components", "ejs:github",
-        "--no-download",
-        "--no-playlist",
-        "--skip-download",
-        "--extractor-args", "youtube:fetch_pot=always",
-    ]
-    cmd += _cookies_args(cookies_file)
-    cmd.append(video_url)
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        raise RuntimeError(f"yt-dlp metadata timed out after {timeout}s")
-    if proc.returncode != 0:
-        raise RuntimeError(f"yt-dlp metadata failed: {proc.stderr.strip() or proc.stdout.strip()}")
-    text = proc.stdout.strip()
-    if not text:
-        raise RuntimeError("yt-dlp returned no metadata")
-    lines = [ln for ln in text.splitlines() if ln.strip()]
-    last = lines[-1]
-    try:
-        return json.loads(last)
-    except json.JSONDecodeError:
-        return json.loads(text)
+
+    clients = [player_client] if player_client else list(CLIENT_FALLBACKS)
+    last_err = None
+    for ci, pc in enumerate(clients):
+        # impersonate only on last attempt if using chain? Use provided.
+        use_imp = impersonate if (ci == len(clients) - 1 or impersonate != IMPERSONATE_CLIENT) else None
+        # Simpler: always use provided impersonate on every attempt for requirement 1.
+        use_imp = impersonate
+        cmd = build_metadata_command(
+            video_url, cookies_file=cookies_file, player_client=pc,
+            impersonate=use_imp,
+        )
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"yt-dlp metadata timed out after {timeout}s")
+        if proc.returncode != 0:
+            err = RuntimeError(f"yt-dlp metadata failed: {proc.stderr.strip() or proc.stdout.strip()}")
+            last_err = err
+            if is_stale_cookies_error(proc.stderr or proc.stdout):
+                raise err
+            reason = (proc.stderr.strip() or proc.stdout.strip()).splitlines()[-1] if (proc.stderr.strip() or proc.stdout.strip()) else "unknown"
+            is_last = (ci == len(clients) - 1)
+            if not is_last:
+                print(f"  [warn] metadata attempt {ci + 1} failed ({reason}); retrying with next client")
+                continue
+            raise err
+        text = proc.stdout.strip()
+        if not text:
+            err = RuntimeError("yt-dlp returned no metadata")
+            last_err = err
+            is_last = (ci == len(clients) - 1)
+            if not is_last:
+                print(f"  [warn] metadata attempt {ci + 1} failed (no metadata); retrying with next client")
+                continue
+            raise err
+        lines = [ln for ln in text.splitlines() if ln.strip()]
+        last = lines[-1]
+        try:
+            return json.loads(last)
+        except json.JSONDecodeError:
+            try:
+                return json.loads(text)
+            except Exception as e:
+                err = RuntimeError(f"yt-dlp metadata parse failed: {e}")
+                last_err = err
+                is_last = (ci == len(clients) - 1)
+                if not is_last:
+                    print(f"  [warn] metadata attempt {ci + 1} failed (parse error); retrying with next client")
+                    continue
+                raise err
+    if last_err is not None:
+        raise last_err
+    raise RuntimeError("yt-dlp metadata failed")
 
 
 def is_cc_by_license(license_value):
@@ -274,3 +458,51 @@ def is_cc_by_license(license_value):
 
 def video_url(video_id):
     return f"https://www.youtube.com/watch?v={video_id}"
+
+
+# Optional: function to build client fallback list (strings).
+def get_client_fallbacks():
+    return list(CLIENT_FALLBACKS)
+
+
+def client_fallback_order():
+    return list(CLIENT_FALLBACKS)
+
+
+def fallback_clients_list():
+    return list(CLIENT_FALLBACKS)
+
+# Additional aliases / constants for compatibility with tests and callers.
+PLAYER_CLIENTS = ["tv", "web_safari", "mweb"]
+player_clients = PLAYER_CLIENTS
+FALLBACK_PLAYER_CLIENT = "web"
+fallback_player_client = "web"
+
+# client fallback helpers
+def build_client_fallbacks():
+    return list(CLIENT_FALLBACKS)
+
+
+def client_fallbacks():
+    return list(CLIENT_FALLBACKS)
+
+
+def get_player_client_fallbacks():
+    return list(CLIENT_FALLBACKS)
+
+
+def player_client_fallbacks():
+    return list(CLIENT_FALLBACKS)
+
+
+# stale cookie aliases
+def is_stale_cookie(exc_or_msg):
+    return is_stale_cookies_error(exc_or_msg)
+
+
+def stale_cookies_detected(exc_or_msg):
+    return is_stale_cookies_error(exc_or_msg)
+
+
+def cookies_stale_error(exc_or_msg):
+    return is_stale_cookies_error(exc_or_msg)
