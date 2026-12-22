@@ -19,18 +19,17 @@ jobs:
         run: |
           pip install -q -U "yt-dlp[default]" bgutil-ytdlp-pot-provider
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg wireguard-tools curl jq
+          sudo apt-get install -y -qq ffmpeg wireguard-tools curl jq >/dev/null 2>&1
 
       - name: Install Deno
         uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
 
-      - name: Capture IP before WARP
-        run: |
-          echo "before: $(curl -s https://ifconfig.me)"
+      - name: IP before WARP
+        run: echo "before: $(curl -s https://ifconfig.me)"
 
-      - name: Install wgcf and bring up WARP
+      - name: Download wgcf
         run: |
           set -e
           WGCF_VERSION=$(curl -s https://api.github.com/repos/ViRb3/wgcf/releases/latest | jq -r .tag_name)
@@ -38,14 +37,24 @@ jobs:
           sudo curl -fsSL -o /usr/local/bin/wgcf "https://github.com/ViRb3/wgcf/releases/download/${WGCF_VERSION}/wgcf_${WGCF_VERSION#v}_linux_amd64"
           sudo chmod +x /usr/local/bin/wgcf
           wgcf --version
+
+      - name: Register and generate WARP profile
+        run: |
+          set -e
           mkdir -p /tmp/warp && cd /tmp/warp
-          wgcf register --accept-tos || true
+          wgcf register --accept-tos
           wgcf generate
+          echo "--- profile ---"
+          cat wgcf-profile.conf
           sudo cp wgcf-profile.conf /etc/wireguard/wgcf.conf
+
+      - name: Bring up WARP
+        run: |
+          set -e
           sudo wg-quick up wgcf
           sleep 5
           echo "after: $(curl -s https://ifconfig.me)"
-          sudo wg show || true
+          sudo wg show
 
       - name: Start PO token provider
         run: |
