@@ -16,8 +16,8 @@ ENGLISH_CHANNELS = [
     {"key": "kai_manhwa_recap", "name": "KAI Manhwa Recap", "handle": "KAIMhanhaRecap-r5o", "credit": "@KAIMhanhaRecap-r5o", "language": "en"},
     {"key": "your_manhwa_recap", "name": "Your Manhwa Recap", "handle": "YourManhwaRecap-p4g", "credit": "@YourManhwaRecap-p4g", "language": "en"},
     {"key": "anime_meets_culture", "name": "Anime Meets Culture Recap Edition", "handle": "AnimeMeetsCultureRecapEdition", "credit": "@AnimeMeetsCultureRecapEdition", "language": "en"},
-    {"key": "conan_recap_manhwa", "name": "Conan Recap Manhwa", "handle": "Conanrecapmanhwa", "credit": "@Conanrecapmanhwa", "language": "en"},
     {"key": "anime_recap", "name": "Anime Recap", "id": "UCoAgvm2dAHyOLL_ng4IwpOA", "credit": "@AnimeRecap", "language": "en"},
+    {"key": "conan_recap_manhwa", "name": "Conan Recap Manhwa", "handle": "Conanrecapmanhwa", "credit": "@Conanrecapmanhwa", "language": "en"},
 ]
 
 HINDI_CHANNELS = [
@@ -37,6 +37,17 @@ def get_channels(language="en", keys=None):
         wanted = {k.strip().lower() for k in keys}
         pool = [c for c in pool if c["key"].lower() in wanted or c.get("handle","").lower() in wanted or c.get("id","").lower() in wanted or c["name"].lower() in wanted]
     return pool
+
+
+def is_approved_source(channel):
+    """Return True when the channel is part of the approved source list."""
+    if not channel:
+        return False
+    if find_channel(channel.get("key")) is not None:
+        return True
+    if find_channel(channel.get("name")) is not None:
+        return True
+    return False
 
 
 def find_channel(key):
