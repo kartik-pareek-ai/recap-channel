@@ -1,0 +1,10 @@
+[project]
+name = "recap-channel"
+version = "0.1.0"
+description = "YouTube->YouTube recap re-upload pipeline"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-q"
