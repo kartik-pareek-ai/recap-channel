@@ -25,7 +25,8 @@ def download(video_url, out_dir, cookies_file=None, max_height=None):
     out_template = os.path.join(out_dir, "%(id)s.%(ext)s")
     cmd = [
         "yt-dlp",
-        "-f", "best[ext=mp4]/best",
+        "-f", "bestvideo*+bestaudio/best",
+        "--remote-components", "ejs:github",
         "--no-playlist",
         "--merge-output-format", "mp4",
         "-o", out_template,
@@ -65,6 +66,7 @@ def fetch_info(video_url, cookies_file=None):
     cmd = [
         "yt-dlp",
         "--dump-json",
+        "--remote-components", "ejs:github",
         "--no-download",
         "--no-playlist",
         "--skip-download",
