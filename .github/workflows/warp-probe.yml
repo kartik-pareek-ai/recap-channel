@@ -58,9 +58,9 @@ jobs:
 
       - name: Start PO token provider
         run: |
-          docker run --name bgutil-provider -d --init -p 127.0.0.1:4416:4416 brainicism/bgutil-ytdlp-pot-provider
+          docker run --name bgutil-provider -d --init -p 127.0.0.1:4416:4416 brainicism/bgutil-ytdlp-pot-provider >/tmp/docker.out 2>&1
           sleep 15
-          docker ps
+          echo "provider container: $(docker ps -q --filter name=bgutil-provider)"
 
       - name: Prepare cookies
         env:
