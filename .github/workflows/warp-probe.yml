@@ -36,7 +36,7 @@ jobs:
           echo "wgcf version: $WGCF_VERSION"
           sudo curl -fsSL -o /usr/local/bin/wgcf "https://github.com/ViRb3/wgcf/releases/download/${WGCF_VERSION}/wgcf_${WGCF_VERSION#v}_linux_amd64"
           sudo chmod +x /usr/local/bin/wgcf
-          wgcf --version
+          wgcf --help >/dev/null && echo "wgcf installed"
 
       - name: Register and generate WARP profile
         run: |
