@@ -7,6 +7,10 @@ Each channel is a dict with:
   - id: YouTube channel id (optional, preferred when known)
   - language: 'en' or 'hi'
   - credit: handle used in the credit line, e.g. "@Manga_Explained"
+  - reuse: how re-upload is allowed:
+      "cc_by"      -> the videos carry the CC BY (reuse allowed) license
+      "permission" -> written channel-page permission, reuse allowed with credit
+  - permission_text / permission_check_date: only for "permission" channels
 
 Every English source below was checked on 2026-12-22: its recap videos are
 published under the Creative Commons Attribution (reuse allowed) license, so
@@ -14,22 +18,42 @@ re-uploading them with credit is allowed. The pipeline still re-checks the
 license of each individual video with yt-dlp before it downloads anything, so
 a channel that switches back to the standard YouTube license is skipped
 automatically instead of uploading something we may not reuse.
+
+TOHID EXPLAIN (Hindi) was checked on 2026-12-23. Its channel About text grants
+re-upload / voice-over reuse with credit. There is no CC BY license on those
+videos, so the pipeline uses the written-permission path instead.
 """
 
+TOHID_PERMISSION_TEXT = (
+    "• If you want to re-upload my video or reuse my Voice over / "
+    "You have to Give me credit otherwise You will get Copyright Strike!"
+)
+TOHID_PERMISSION_CHECK_DATE = "2026-12-23"
+
 ENGLISH_CHANNELS = [
-    {"key": "manhwa_recaps_midnight", "name": "Manhwa Recaps Full - Midnight", "id": "UCY_Jta3d4weoSQ-TlJjLkdw", "credit": "@ManhwaRecapsFull", "language": "en"},
-    {"key": "god_tech", "name": "GOD TECH", "id": "UChKeiVPQ8Xj8f3kU7Rtvm4g", "credit": "@GODTECH", "language": "en"},
-    {"key": "anime_recaps_cc", "name": "Anime  Recaps", "id": "UCJtr3dSc4HqZ7mY9nSA0CMw", "credit": "@AnimeRecaps", "language": "en"},
-    {"key": "kone_recap", "name": "Kone Recap", "id": "UCxrR7Ca676vKkTQ-DD3msyw", "credit": "@KoneRecap", "language": "en"},
-    {"key": "rincaps", "name": "RinCaps", "id": "UCvZUZ3_aqrSkPMm-raogUPw", "credit": "@RinCaps", "language": "en"},
-    {"key": "eiji_recap", "name": "EIJI RECAP", "id": "UC2jdbLREOY7PyzioilPb4Hg", "credit": "@EIJIRECAP", "language": "en"},
-    {"key": "finix_recap", "name": "Finix Recap", "id": "UCTRDPf7rCxZVNWlvMz-M_1g", "credit": "@FinixRecap", "language": "en"},
-    {"key": "aniplot_recap", "name": "AniPlot Recap", "id": "UCJcyGmCxB4JAc0aN2sJQUcA", "credit": "@AniPlotRecap", "language": "en"},
-    {"key": "nolimit_recap", "name": "NoLimitRecap", "id": "UCPCGZTAJL_ypbTrU4c5El1Q", "credit": "@NoLimitRecap", "language": "en"},
+    {"key": "manhwa_recaps_midnight", "name": "Manhwa Recaps Full - Midnight", "id": "UCY_Jta3d4weoSQ-TlJjLkdw", "credit": "@ManhwaRecapsFull", "language": "en", "reuse": "cc_by"},
+    {"key": "god_tech", "name": "GOD TECH", "id": "UChKeiVPQ8Xj8f3kU7Rtvm4g", "credit": "@GODTECH", "language": "en", "reuse": "cc_by"},
+    {"key": "anime_recaps_cc", "name": "Anime  Recaps", "id": "UCJtr3dSc4HqZ7mY9nSA0CMw", "credit": "@AnimeRecaps", "language": "en", "reuse": "cc_by"},
+    {"key": "kone_recap", "name": "Kone Recap", "id": "UCxrR7Ca676vKkTQ-DD3msyw", "credit": "@KoneRecap", "language": "en", "reuse": "cc_by"},
+    {"key": "rincaps", "name": "RinCaps", "id": "UCvZUZ3_aqrSkPMm-raogUPw", "credit": "@RinCaps", "language": "en", "reuse": "cc_by"},
+    {"key": "eiji_recap", "name": "EIJI RECAP", "id": "UC2jdbLREOY7PyzioilPb4Hg", "credit": "@EIJIRECAP", "language": "en", "reuse": "cc_by"},
+    {"key": "finix_recap", "name": "Finix Recap", "id": "UCTRDPf7rCxZVNWlvMz-M_1g", "credit": "@FinixRecap", "language": "en", "reuse": "cc_by"},
+    {"key": "aniplot_recap", "name": "AniPlot Recap", "id": "UCJcyGmCxB4JAc0aN2sJQUcA", "credit": "@AniPlotRecap", "language": "en", "reuse": "cc_by"},
+    {"key": "nolimit_recap", "name": "NoLimitRecap", "id": "UCPCGZTAJL_ypbTrU4c5El1Q", "credit": "@NoLimitRecap", "language": "en", "reuse": "cc_by"},
 ]
 
 HINDI_CHANNELS = [
-    {"key": "tohid_explain", "name": "TOHID EXPLAIN", "handle": "TOHIDEXPLAIN", "credit": "@TOHIDEXPLAIN", "language": "hi"},
+    {
+        "key": "tohid_explain",
+        "name": "TOHID EXPLAIN",
+        "id": "UCAU_YnLXXQOAVljYHh-ygRA",
+        "handle": "TohidExplain",
+        "credit": "@TohidExplain",
+        "language": "hi",
+        "reuse": "permission",
+        "permission_text": TOHID_PERMISSION_TEXT,
+        "permission_check_date": TOHID_PERMISSION_CHECK_DATE,
+    },
 ]
 
 # Default source set: English only.
@@ -67,3 +91,15 @@ def find_channel(key):
         if c.get("handle", "").lower() == key.lower() or c["name"].lower() == key.lower():
             return c
     return None
+
+
+def reuse_type(channel):
+    """Return the reuse type of a channel: 'cc_by' (default) or 'permission'."""
+    if not isinstance(channel, dict):
+        return "cc_by"
+    return channel.get("reuse") or "cc_by"
+
+
+def has_reuse_permission(channel):
+    """Return True when the channel allows reuse by written permission only."""
+    return reuse_type(channel) == "permission"
