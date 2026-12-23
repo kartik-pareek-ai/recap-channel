@@ -217,14 +217,19 @@ def add_watermark(input_path, output_path, brand="Anime Recap Vault"):
     return output_path
 
 
-def make_intro(output_path, width, height, original_channel, duration=15, fps=30, pix_fmt="yuv420p"):
+def make_intro(output_path, width, height, original_channel, duration=15, fps=30, pix_fmt="yuv420p",
+               reuse="cc_by", credit=None):
     ffmpeg = find_ffmpeg()
     font = find_font()
     d = max(10, min(20, duration))
     lines = []
+    if reuse == "permission":
+        subtitle = "Credit: %s" % _escape(credit or original_channel)
+    else:
+        subtitle = "Re-uploaded under CC BY with credit to %s" % _escape(original_channel)
     if font:
         lines.append("drawtext=fontfile='%s':text='Anime Recap Vault':x=(w-text_w)/2:y=(h-text_h)/2-50:fontsize=64:fontcolor=gold" % font)
-        lines.append("drawtext=fontfile='%s':text='Re-uploaded under CC BY with credit to %s':x=(w-text_w)/2:y=(h-text_h)/2+30:fontsize=30:fontcolor=white" % (font, _escape(original_channel)))
+        lines.append("drawtext=fontfile='%s':text='%s':x=(w-text_w)/2:y=(h-text_h)/2+30:fontsize=30:fontcolor=white" % (font, subtitle))
     vf = ",".join(lines) if lines else None
     cmd = [ffmpeg, "-y", "-f", "lavfi", "-i", f"color=c=0x0b1020:s={width}x{height}:r={fps}:d={d}",
            "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo"]
@@ -236,14 +241,19 @@ def make_intro(output_path, width, height, original_channel, duration=15, fps=30
     return output_path
 
 
-def make_outro(output_path, width, height, original_channel, duration=8, fps=30, pix_fmt="yuv420p"):
+def make_outro(output_path, width, height, original_channel, duration=8, fps=30, pix_fmt="yuv420p",
+               reuse="cc_by", credit=None):
     ffmpeg = find_ffmpeg()
     font = find_font()
     d = max(5, min(10, duration))
     lines = []
+    if reuse == "permission":
+        subtitle = "Credit: %s" % _escape(credit or original_channel)
+    else:
+        subtitle = "Original recap by %s" % _escape(original_channel)
     if font:
         lines.append("drawtext=fontfile='%s':text='Subscribe for more recaps':x=(w-text_w)/2:y=(h-text_h)/2-30:fontsize=40:fontcolor=white" % font)
-        lines.append("drawtext=fontfile='%s':text='Original recap by %s':x=(w-text_w)/2:y=(h-text_h)/2+30:fontsize=28:fontcolor=gray" % (font, _escape(original_channel)))
+        lines.append("drawtext=fontfile='%s':text='%s':x=(w-text_w)/2:y=(h-text_h)/2+30:fontsize=28:fontcolor=gray" % (font, subtitle))
     vf = ",".join(lines) if lines else None
     cmd = [ffmpeg, "-y", "-f", "lavfi", "-i", f"color=c=0x0b1020:s={width}x{height}:r={fps}:d={d}",
            "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo"]
@@ -307,7 +317,7 @@ def concat_videos(paths, output_path):
     return output_path
 
 
-def process_video(input_path, output_path, original_channel):
+def process_video(input_path, output_path, original_channel, reuse="cc_by", credit=None):
     w, h = probe_dimensions(input_path)
     fps = probe_fps(input_path)
     pix_fmt = probe_pix_fmt(input_path)
@@ -318,8 +328,8 @@ def process_video(input_path, output_path, original_channel):
     intro = os.path.join(work_dir, base + "_intro.mp4")
     outro = os.path.join(work_dir, base + "_outro.mp4")
     add_watermark(input_path, main_wm, brand="Anime Recap Vault")
-    make_intro(intro, w, h, original_channel, fps=fps, pix_fmt=pix_fmt)
-    make_outro(outro, w, h, original_channel, fps=fps, pix_fmt=pix_fmt)
+    make_intro(intro, w, h, original_channel, fps=fps, pix_fmt=pix_fmt, reuse=reuse, credit=credit)
+    make_outro(outro, w, h, original_channel, fps=fps, pix_fmt=pix_fmt, reuse=reuse, credit=credit)
     concat_videos([intro, main_wm, outro], output_path)
     for p in (main_wm, intro, outro):
         try:
@@ -329,15 +339,16 @@ def process_video(input_path, output_path, original_channel):
     return output_path
 
 
-def extract_thumbnail(video_path, output_path, channel, time_sec=30):
+def extract_thumbnail(video_path, output_path, channel, time_sec=30, reuse="cc_by", credit=None):
     ffmpeg = find_ffmpeg()
     font = find_font()
     # First extract a frame.
     frame = output_path + ".frame.jpg"
     cmd = [ffmpeg, "-y", "-ss", str(time_sec), "-i", video_path, "-vframes", "1", "-q:v", "2", frame]
     _run(cmd)
+    credit_name = (credit or channel) if reuse == "permission" else channel
     if font:
-        vf = ("drawtext=fontfile='%s':text='%s':x=24:y=H-h-24:fontsize=28:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=6" % (font, _escape("Credit: " + channel)))
+        vf = ("drawtext=fontfile='%s':text='%s':x=24:y=H-h-24:fontsize=28:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=6" % (font, _escape("Credit: " + credit_name)))
         cmd = [ffmpeg, "-y", "-i", frame, "-vf", vf, "-q:v", "2", output_path]
     else:
         cmd = [ffmpeg, "-y", "-i", frame, "-q:v", "2", output_path]

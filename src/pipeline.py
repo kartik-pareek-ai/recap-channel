@@ -152,8 +152,48 @@ def _retry(callable_fn, attempts=3, base_delay=2.0):
     return None
 
 
+def sidecar_belongs_to_channel(meta, channel):
+    """Return True when a phone sidecar belongs to the given source channel."""
+    if not isinstance(meta, dict) or not isinstance(channel, dict):
+        return False
+    cid = channel.get("id")
+    mcid = meta.get("channel_id")
+    if cid and mcid:
+        return cid == mcid
+    name = (channel.get("name") or "").strip().lower()
+    mname = (meta.get("channel") or "").strip().lower()
+    if name and name == mname:
+        return True
+    handle = str(channel.get("handle") or "").lstrip("@").lower()
+    mhandle = str(meta.get("channel_handle") or "").lstrip("@").lower()
+    return bool(handle) and handle == mhandle
+
+
+def evaluate_license_gate(license_value, channel, info=None):
+    """Return (allowed, reason) for a source video.
+
+    * permission channels: skip the CC BY check, but require that the video
+      metadata still belongs to that channel.
+    * cc_by channels: unchanged strict/allowlisted CC BY behaviour.
+    """
+    reuse = ch_mod.reuse_type(channel)
+    if reuse == "permission":
+        if info is not None and not downloader.video_belongs_to_channel(info, channel):
+            return False, "video does not belong to permission source channel"
+        return True, "permission source (credit required)"
+    approved = _is_approved_source(channel)
+    try:
+        if downloader.is_cc_by_license(license_value):
+            return True, "cc_by"
+    except Exception:
+        pass
+    if license_value is None and approved:
+        return True, "allowlisted source, license missing"
+    return False, f"not CC BY (license={license_value!r})"
+
+
 def check_sidecar_license(meta, channel=None):
-    """Return True when a phone sidecar's license passes the CC BY gate."""
+    """Return True when a phone sidecar's license passes the reuse gate."""
     if not isinstance(meta, dict):
         return False
     license_value = meta.get("license")
@@ -163,6 +203,8 @@ def check_sidecar_license(meta, channel=None):
             channel = ch_mod.find_channel(meta.get("channel"))
         except Exception:
             channel = None
+    if ch_mod.has_reuse_permission(channel):
+        return sidecar_belongs_to_channel(meta, channel)
     if channel is not None:
         try:
             approved = ch_mod.is_approved_source(channel)
@@ -440,21 +482,25 @@ def run_pipeline(config):
                 continue
             consecutive_meta_failures = 0
             license_value = info.get("license")
-            print(f"  license: {license_value}")
-            approved = _is_approved_source(ch)
-            if downloader.is_cc_by_license(license_value):
-                pass
-            elif license_value is None and approved:
-                print("  [warn] license missing, using allowlisted source")
-            else:
-                msg = f"{video['id']}: skipped, not CC BY (license={license_value!r})"
+            reuse = ch_mod.reuse_type(ch)
+            print(f"  license: {license_value} reuse: {reuse}")
+            allowed, reason = evaluate_license_gate(license_value, ch, info=info)
+            if not allowed:
+                msg = f"{video['id']}: skipped, {reason}"
                 print(f"  [skip] {msg}")
                 summary.setdefault("skipped", []).append(msg)
                 st.mark_seen(video["id"])
                 continue
+            if reuse == "permission":
+                print(f"  [permission] reuse allowed with credit to {ch.get('credit')}")
+            elif downloader.is_cc_by_license(license_value):
+                pass
+            elif license_value is None and _is_approved_source(ch):
+                print("  [warn] license missing, using allowlisted source")
 
             path = None
             dl_err = None
+            dl_attempts = 0
             if dl_cookies is None:
                 _dl_pc = "web,tv_simply"
                 _dl_ps = "webpage,configs"
@@ -471,6 +517,10 @@ def run_pipeline(config):
                         print("COOKIES_CONTENT refresh needed")
                         dl_cookies = None
                         continue
+                    dl_attempts += 1
+                    if dl_attempts < 2 and not _is_fatal_error(e):
+                        print(f"  [warn] download failed ({e}); retrying once")
+                        continue
                     dl_err = e
                     break
             if dl_err is not None:
@@ -481,7 +531,8 @@ def run_pipeline(config):
 
             # Real value: intro/outro/watermark via ffmpeg.
             final_path = os.path.join(out_dir, video["id"] + "_final.mp4")
-            processor.process_video(path, final_path, ch["name"])
+            credit = ch.get("credit") or ch["name"]
+            processor.process_video(path, final_path, ch["name"], reuse=reuse, credit=credit)
             print(f"  processed: {final_path}")
 
             channel_id = video.get("channel_id") or ch.get("id")
@@ -493,20 +544,22 @@ def run_pipeline(config):
             new_description = desc_mod.build_description(
                 video.get("description", ""), ch["name"], channel_url,
                 video["title"], creator=creator, source_url=source_url,
-                tags=video.get("tags"),
+                tags=video.get("tags"), reuse=reuse, credit=credit,
+                permission_text=ch.get("permission_text"),
             )
 
             uploaded_id = youtube_api.upload_video(
                 service, final_path, new_title, new_description,
                 tags=video.get("tags"), category_id=video.get("category_id"),
-                privacy=privacy,
+                privacy=privacy, language=ch.get("language", "en"),
             )
             print(f"  uploaded: https://www.youtube.com/watch?v={uploaded_id}")
 
             # Thumbnail
             try:
                 thumb_path = os.path.join(out_dir, video["id"] + "_thumb.jpg")
-                processor.extract_thumbnail(final_path, thumb_path, ch["name"], time_sec=30)
+                processor.extract_thumbnail(final_path, thumb_path, ch["name"], time_sec=30,
+                                            reuse=reuse, credit=credit)
                 youtube_api.set_thumbnail(service, uploaded_id, thumb_path)
                 print("  thumbnail set")
                 try:
@@ -518,7 +571,8 @@ def run_pipeline(config):
 
             # Pinned comment
             try:
-                comment_text = desc_mod.build_pinned_comment(ch["name"], source_url)
+                comment_text = desc_mod.build_pinned_comment(ch["name"], source_url,
+                                                             reuse=reuse, credit=credit)
                 youtube_api.post_comment(service, uploaded_id, comment_text)
                 print("  comment posted")
             except Exception as ce:
@@ -532,20 +586,30 @@ def run_pipeline(config):
                 "title": new_title,
                 "duration": video["duration"],
                 "license": license_value,
+                "reuse": reuse,
                 "license_check_date": None,
             }
             from datetime import datetime, timezone
             entry["license_check_date"] = datetime.now(timezone.utc).isoformat()
-            st.record_upload(entry)
-            st.record_manifest({
+            manifest = {
                 "source_url": source_url,
                 "title": video["title"],
                 "channel": ch["name"],
                 "license": license_value,
+                "reuse": reuse,
                 "license_check_date": entry["license_check_date"],
                 "source_video_id": video["id"],
                 "uploaded_video_id": uploaded_id,
-            })
+            }
+            if reuse == "permission":
+                manifest.update({
+                    "source_title": video["title"],
+                    "channel_handle": ch.get("handle"),
+                    "permission_text": ch.get("permission_text"),
+                    "permission_check_date": ch.get("permission_check_date"),
+                })
+            st.record_upload(entry)
+            st.record_manifest(manifest)
             summary["uploads"].append(entry)
             summary["uploaded"] += 1
             uploaded += 1
@@ -738,26 +802,31 @@ def run_local_pipeline(config):
     privacy = config.get("privacy", "public")
     final_path = os.path.join(out_dir, video_id + "_final.mp4")
 
+    reuse = ch_mod.reuse_type(channel)
+    credit_name = credit or channel_name
     try:
-        processor.process_video(source_file, final_path, channel_name)
+        processor.process_video(source_file, final_path, channel_name, reuse=reuse, credit=credit_name)
         print(f"  processed: {final_path}")
 
         new_title = desc_mod.build_title(title, append_brand=True)
         new_description = desc_mod.build_description(
             description, channel_name, channel_url,
             title, creator=creator, source_url=source_url, tags=tags,
+            reuse=reuse, credit=credit_name, permission_text=channel.get("permission_text"),
         )
 
         uploaded_id = _retry(lambda: youtube_api.upload_video(
             service, final_path, new_title, new_description,
             tags=tags, category_id=category_id, privacy=privacy,
+            language=channel.get("language", "en"),
         ), attempts=3)
         print(f"  uploaded: https://www.youtube.com/watch?v={uploaded_id}")
 
         # Thumbnail
         try:
             thumb_path = os.path.join(out_dir, video_id + "_thumb.jpg")
-            processor.extract_thumbnail(final_path, thumb_path, channel_name, time_sec=30)
+            processor.extract_thumbnail(final_path, thumb_path, channel_name, time_sec=30,
+                                        reuse=reuse, credit=credit_name)
             youtube_api.set_thumbnail(service, uploaded_id, thumb_path)
             print("  thumbnail set")
             try:
@@ -769,7 +838,8 @@ def run_local_pipeline(config):
 
         # Pinned comment
         try:
-            comment_text = desc_mod.build_pinned_comment(channel_name, source_url)
+            comment_text = desc_mod.build_pinned_comment(channel_name, source_url,
+                                                         reuse=reuse, credit=credit_name)
             youtube_api.post_comment(service, uploaded_id, comment_text)
             print("  comment posted")
         except Exception as ce:
@@ -784,20 +854,30 @@ def run_local_pipeline(config):
             "title": new_title,
             "duration": duration,
             "license": meta.get("license"),
+            "reuse": reuse,
             "license_check_date": datetime.now(timezone.utc).isoformat(),
             "uploaded_at": datetime.now(timezone.utc).isoformat(),
             "source": "phone",
         }
-        st.record_upload(entry)
-        st.record_manifest({
+        manifest = {
             "source_url": source_url,
             "title": title,
             "channel": channel_name,
             "license": meta.get("license"),
+            "reuse": reuse,
             "license_check_date": entry["license_check_date"],
             "source_video_id": video_id,
             "uploaded_video_id": uploaded_id,
-        })
+        }
+        if reuse == "permission":
+            manifest.update({
+                "source_title": title,
+                "channel_handle": channel.get("handle") or meta.get("channel_handle"),
+                "permission_text": channel.get("permission_text") or meta.get("permission_text"),
+                "permission_check_date": channel.get("permission_check_date") or meta.get("permission_check_date"),
+            })
+        st.record_upload(entry)
+        st.record_manifest(manifest)
         summary["uploads"].append(entry)
         summary["uploaded"] += 1
         summary["picked"] = 1
