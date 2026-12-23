@@ -22,6 +22,10 @@ automatically instead of uploading something we may not reuse.
 TOHID EXPLAIN (Hindi) was checked on 2026-12-23. Its channel About text grants
 re-upload / voice-over reuse with credit. There is no CC BY license on those
 videos, so the pipeline uses the written-permission path instead.
+
+GOD TECH is a Hindi anime recap channel and is listed for both languages. Its
+videos carry the CC BY (reuse allowed) license (checked 2026-12-24), so Hindi
+runs can use it with the credit line and the CC BY block.
 """
 
 TOHID_PERMISSION_TEXT = (
@@ -43,6 +47,15 @@ ENGLISH_CHANNELS = [
 ]
 
 HINDI_CHANNELS = [
+    {
+        "key": "god_tech",
+        "name": "GOD TECH",
+        "id": "UChKeiVPQ8Xj8f3kU7Rtvm4g",
+        "handle": "GODTECH",
+        "credit": "@GODTECH",
+        "language": "hi",
+        "reuse": "cc_by",
+    },
     {
         "key": "tohid_explain",
         "name": "TOHID EXPLAIN",
@@ -68,7 +81,17 @@ def get_channels(language="en", keys=None):
     if keys:
         wanted = {k.strip().lower() for k in keys}
         pool = [c for c in pool if c["key"].lower() in wanted or c.get("handle","").lower() in wanted or c.get("id","").lower() in wanted or c["name"].lower() in wanted]
-    return pool
+    # A source listed for two languages (e.g. GOD TECH) must appear once per run.
+    seen_ids = set()
+    unique = []
+    for c in pool:
+        cid = (c.get("id") or "").strip().lower()
+        if cid:
+            if cid in seen_ids:
+                continue
+            seen_ids.add(cid)
+        unique.append(c)
+    return unique
 
 
 def is_approved_source(channel):

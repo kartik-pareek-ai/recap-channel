@@ -15,8 +15,23 @@ def test_english_channels_are_cc_by():
 def test_get_channels_language_filter():
     assert len(channels.get_channels("en")) == len(channels.ENGLISH_CHANNELS)
     hi = channels.get_channels("hi")
-    assert len(hi) == 1
-    assert hi[0]["key"] == "tohid_explain"
+    hi_keys = {c["key"] for c in hi}
+    assert hi_keys == {"god_tech", "tohid_explain"}
+
+
+def test_god_tech_hindi_entry_is_cc_by():
+    hi = {c["id"]: c for c in channels.get_channels("hi")}
+    c = hi["UChKeiVPQ8Xj8f3kU7Rtvm4g"]
+    assert c["language"] == "hi"
+    assert channels.reuse_type(c) == "cc_by"
+    assert channels.has_reuse_permission(c) is False
+    assert c["credit"] == "@GODTECH"
+
+
+def test_get_channels_all_has_no_duplicate_ids():
+    ids = [c.get("id") for c in channels.get_channels("all")]
+    assert all(ids)
+    assert len(ids) == len(set(ids))
 
 
 def test_tohid_is_permission_source():
@@ -50,4 +65,4 @@ def test_find_channel_by_id():
 
 
 def test_all_channels_includes_hindi():
-    assert len(channels.ALL_CHANNELS) == len(channels.ENGLISH_CHANNELS) + 1
+    assert len(channels.ALL_CHANNELS) == len(channels.ENGLISH_CHANNELS) + 2
