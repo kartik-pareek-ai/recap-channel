@@ -27,14 +27,14 @@ The phone must be on and connected to the internet at the run time.
 pkg install cronie termux-services
 sv-enable crond
 export EDITOR=nano
-crantab -e
+crontab -e
 ```
 
 Add this line (Sunday 10:00 local time):
 
 ````
 0 10 * * 0 /data/data/com.termux.files.home/recap-channel/tools/phone/run_weekly.sh
-```
+````
 
 Then make sure the daemon is running:
 
@@ -61,7 +61,7 @@ Android batches jobs, so the run time is approximate. The minimum period is
 
 ## Cleanup and retry
 
-`foots/phone/recap_fetch.py` uploads to a draft release first, then publishes it.
+`tools/phone/recap_fetch.py` uploads to a draft release first, then publishes it.
 If the upload fails, the mp4 and sidecar stay in `phone_downloads/` and the next
 run uploads them instead of downloading again. The folder is cleared only after
 the release is published, so old mp4, sidecar and `.art` files do not pile up.
