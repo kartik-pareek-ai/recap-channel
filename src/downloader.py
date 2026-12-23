@@ -484,6 +484,29 @@ def video_url(video_id):
     return f"https://www.youtube.com/watch?v={video_id}"
 
 
+def video_belongs_to_channel(info, channel):
+    """Return True when yt-dlp metadata shows the video is from ``channel``.
+
+    Used for permission-based sources: the CC BY gate is skipped, so the
+    pipeline re-checks ownership before download. Checks the channel id first,
+    then the uploader handle.
+    """
+    if not isinstance(info, dict) or not isinstance(channel, dict):
+        return False
+    cid = channel.get("id")
+    if cid:
+        for key in ("channel_id", "uploader_id", "channel_url", "uploader_url"):
+            if cid in str(info.get(key) or ""):
+                return True
+    handle = str(channel.get("handle") or "").lstrip("@").lower()
+    if handle:
+        for key in ("uploader_id", "uploader", "channel_url", "uploader_url"):
+            value = str(info.get(key) or "").lower()
+            if handle in value:
+                return True
+    return False
+
+
 # Optional: function to build client fallback list (strings).
 def get_client_fallbacks():
     return list(CLIENT_FALLBACKS)
