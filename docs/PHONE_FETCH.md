@@ -33,7 +33,7 @@ crontab -e
 Add this line (Sunday 10:00 local time):
 
 ````
-0 10 * * 0 /data/data/com.termux.files.home/recap-channel/tools/phone/run_weekly.sh
+0 10 * * 0 /data/data/com.termux/files/home/recap-channel/tools/phone/run_weekly.sh
 ````
 
 Then make sure the daemon is running:
