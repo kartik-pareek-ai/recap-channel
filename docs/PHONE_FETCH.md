@@ -32,9 +32,9 @@ crontab -e
 
 Add this line (Sunday 10:00 local time):
 
-```
-0 10 * * 0 /data/data/com.termux/files/home/recap-channel/tools/phone/run_weekly.sh
-```
+````
+0 10 * * 0 /data/data/com.termux.files.home/recap-channel/tools/phone/run_weekly.sh
+````
 
 Then make sure the daemon is running:
 
@@ -44,7 +44,7 @@ crond
 
 ### Option B: termux-job-scheduler (no exact time; needs Termux:API)
 
-This needs the **Termux:API** add-on app from F-Droid (same source as Termux)
+This needs the *Termux:API* add-on app from F-Droid (same source as Termux)
 plus the package:
 
 ```sh
@@ -59,7 +59,9 @@ termux-job-scheduler --job-id 10 \
 Android batches jobs, so the run time is approximate. The minimum period is
 15 minutes (900000 ms).
 
-## Cleanup
+## Cleanup and retry
 
-`tools/phone/recap_fetch.py` clears its working folder at the start of each run,
-so old mp4, sidecar and `.part` files do not pile up.
+`tools/phone/recap_fetch.py` uploads to a draft release first, then publishes it.
+If the upload fails, the mp4 and sidecar stay in `phone_downloads/` and the next
+run uploads them instead of downloading again. The folder is cleared only after
+the release is published, so old mp4, sidecar and `.art` files do not pile up.

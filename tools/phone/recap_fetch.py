@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.parse
 from datetime import datetime
 from pathlib import Path
 
@@ -331,7 +332,7 @@ def download_video(cand, out_dir):
 
 
 def cleanup_dir(path):
-    for p in path.glob("*"):
+    for p in Path(path).glob("*"):
         try:
             if p.is_file() or p.is_symlink():
                 p.unlink()
@@ -341,75 +342,260 @@ def cleanup_dir(path):
             pass
 
 
-def _run_gh_release(tag, mp4_path, sidecar_path):
+def find_pending_upload(out_dir):
+    """Return (mp4_path, sidecar_path) if a complete mp4 + sidecar is present."""
+    out_dir = Path(out_dir)
+    if not out_dir.exists():
+        return None
+    pairs = []
+    for mp4 in out_dir.glob("*.mp4"):
+        sidecar = mp4.with_suffix(".json")
+        if not sidecar.exists():
+            continue
+        if mp4.stat().st_size <= 0 or sidecar.stat().st_size <= 0:
+            continue
+        try:
+            json.loads(sidecar.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        pairs.append((mp4, sidecar))
+    if not pairs:
+        return None
+    pairs.sort(key=lambda p: p[0].stat().st_mtime, reverse=True)
+    return pairs[0]
+
+
+def _content_type(path):
+    p = str(path).lower()
+    if p.endswith(".json"):
+        return "application/json"
+    if p.endswith(".mp4"):
+        return "video/mp4"
+    return "application/octet-stream"
+
+
+def create_draft_release(tag, mp4_path=None, sidecar_path=None, repo=REPO):
+    stem = Path(mp4_path).stem if mp4_path else tag
     cmd = [
         "gh", "release", "create", tag,
-        str(mp4_path), str(sidecar_path),
-        "--repo", REPO,
-        "--title", f"Source {mp4_path.stem}",
-        "--notes", f"Phone-fetched source video {mp4_path.stem}.",
+        "--draft",
+        "--repo", repo,
+        "--title", f"Source {stem}",
+        "--notes", f"Phone-fetched source video {stem}.",
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     if proc.returncode != 0:
         raise RuntimeError((proc.stderr or proc.stdout or "").strip()[-400:])
     return proc
 
 
+# Backwards-friendly alias (creates the draft release).
+_run_gh_release = create_draft_release
+
+
+def _try_gh_upload(tag, file_path, attempts=3, base_delay=5.0):
+    last = None
+    for i in range(max(1, attempts)):
+        cmd = [
+            "gh", "release", "upload", tag, str(file_path),
+            "--repo", REPO,
+            "--clobber",
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
+        except Exception as e:  # noqa: BLE001
+            last = e
+            proc = None
+        if proc is not None and proc.returncode == 0:
+            return True, None
+        if proc is not None:
+            last = RuntimeError((proc.stderr or proc.stdout or "").strip()[-400:])
+        if i < attempts - 1:
+            time.sleep(base_delay * (2 ** i))
+    return False, last
+
+
+def _get_release_id(tag):
+    try:
+        out = subprocess.check_output(
+            ["gh", "release", "view", tag, "--repo", REPO, "--json", "databaseId"],
+            text=True, stderr=subprocess.STDOUT, timeout=120,
+        )
+        return int(json.loads(out)["databaseId"])
+    except Exception:
+        pass
+    try:
+        out = subprocess.check_output(
+            ["gh", "api", f"repos/{REPO}/releases/tags/{tag}"],
+            text=True, stderr=subprocess.STDOUT, timeout=120,
+        )
+        return int(json.loads(out)["id"])
+    except Exception:
+        return None
+
+
+def _curl_upload(tag, file_path):
+    try:
+        token = subprocess.check_output(
+            ["gh", "auth", "token"], text=True, stderr=subprocess.STDOUT, timeout=120,
+        ).strip()
+    except Exception as e:
+        return False, RuntimeError(f"could not get gh token: {e}")
+    rid = _get_release_id(tag)
+    if rid is None:
+        return False, RuntimeError("could not resolve release id")
+    name = Path(file_path).name
+    url = f"https://uploads.github.com/repos/{REPO}/releases/{rid}/assets?name={urllib.parse.quote(name)}"
+    cmd = [
+        "curl", "--fail",
+        "--retry", "5",
+        "--retry-all-errors",
+        "--speed-time", "60",
+        "--speed-limit", "1000",
+        "-H", f"Authorization: token {token}",
+        "-H", f"Content-Type: {_content_type(file_path)}",
+        "--data-binary", f"@{file_path}",
+        "-#", url,
+    ]
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=None, text=True, timeout=3600)
+    except Exception as e:  # noqa: BLE001
+        return False, e
+    if proc.returncode != 0:
+        msg = (proc.stdout or "").strip()[-400:]
+        return False, RuntimeError(msg or f"curl exit {proc.returncode}")
+    return True, None
+
+
+def upload_asset(tag, file_path, attempts=3):
+    """Upload one asset: try gh 3 times, then curl fallback."""
+    ok, err = _try_gh_upload(tag, file_path, attempts=attempts)
+    if ok:
+        return True
+    ok, err2 = _curl_upload(tag, file_path)
+    if ok:
+        return True
+    reason = err2 if err2 is not None else (err if err is not None else "unknown error")
+    print(f"  [error] upload failed: {reason}; will be retried next run.")
+    return False
+
+
+def publish_release(tag, repo=REPO):
+    cmd = [
+        "gh", "release", "edit", tag,
+        "--repo", repo,
+        "--draft=false",
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    if proc.returncode != 0:
+        raise RuntimeError((proc.stderr or proc.stdout or "").strip()[-400:])
+    return proc
+
+
+def _delete_release(tag):
+    try:
+        subprocess.run(
+            ["gh", "release", "delete", tag, "--repo", REPO, "--yes", "--cleanup-tag"],
+            capture_output=True, text=True, timeout=300,
+        )
+    except Exception:
+        pass
+
+
 def main():
     random.seed()
     WORK_DIR.mkdir(parents=True, exist_ok=True)
-    cleanup_dir(WORK_DIR)
 
-    print("Recap phone fetch starting.")
-    cand = pick_candidate()
-    if not cand:
-        print("No candidate produced a usable video.")
+    pending = find_pending_upload(WORK_DIR)
+    if pending:
+        mp4_path, sidecar_path = pending
+        print(f"Found pending upload: {Path(mp4_path).name}")
+        skip_download = True
+    else:
         cleanup_dir(WORK_DIR)
-        return 1
+        WORK_DIR.mkdir(parents=True, exist_ok=True)
+        skip_download = False
+        cand = None
+        mp4_path = None
+        sidecar_path = None
 
-    mp4_path = download_video(cand, WORK_DIR)
-    if not mp4_path:
-        cleanup_dir(WORK_DIR)
-        return 1
-    size = os.path.getsize(mp4_path)
-    print(f"  downloaded: {mp4_path} ({size / (1024*1024):.1f} MB)")
-    if size > MAX_BYTES:
-        print(f"  file too large ({size/(1024**3):.2f} GB > 1.8 GB), remove and retry later")
-        try:
-            os.remove(mp4_path)
-        except OSError:
-            pass
-        cleanup_dir(WORK_DIR)
-        return 1
+    if not skip_download:
+        print("Recap phone fetch starting.")
+        cand = pick_candidate()
+        if not cand:
+            print("No candidate produced a usable video.")
+            cleanup_dir(WORK_DIR)
+            return 1
 
-    sidecar_path = WORK_DIR / f"{cand['id']}.json"
-    sidecar = {
-        "id": cand["id"],
-        "url": cand["url"],
-        "title": cand["title"],
-        "channel": cand["channel"],
-        "credit": cand["credit"],
-        "license": cand["license"],
-        "duration": cand["duration"],
-        "description": cand["description"],
-        "channel_key": cand["channel_key"],
-    }
-    sidecar_path.write_text(json.dumps(sidecar, indent=2, ensure_ascii=False), encoding="utf-8")
+        mp4_path = download_video(cand, WORK_DIR)
+        if not mp4_path:
+            cleanup_dir(WORK_DIR)
+            return 1
+        mp4_path = Path(mp4_path)
+        size = os.path.getsize(mp4_path)
+        print(f"  downloaded: {mp4_path} ({size / (1024 * 1024):.1f} MB)")
+        if size > MAX_BYTES:
+            print(f"  file too large ({size / (1024 ** 3):.2f} GB > 1.8 GB), remove and retry later")
+            try:
+                os.remove(mp4_path)
+            except OSError:
+                pass
+            cleanup_dir(WORK_DIR)
+            return 1
+
+        sidecar_path = WORK_DIR / f"{cand['id']}.json"
+        sidecar = {
+            "id": cand["id"],
+            "url": cand["url"],
+            "title": cand["title"],
+            "channel": cand["channel"],
+            "credit": cand["credit"],
+            "license": cand["license"],
+            "duration": cand["duration"],
+            "description": cand["description"],
+            "channel_key": cand["channel_key"],
+        }
+        sidecar_path.write_text(json.dumps(sidecar, indent=2, ensure_ascii=False), encoding="utf-8")
+    else:
+        mp4_path = Path(mp4_path)
+        sidecar_path = Path(sidecar_path)
 
     tag = "source-" + datetime.now().strftime("%Y%m%d-%H%M%S")
-    print(f"Creating release {tag} ...")
+    print(f"Creating draft release {tag} ...")
     try:
-        _retry(lambda: _run_gh_release(tag, Path(mp4_path), sidecar_path), attempts=3, base_delay=5.0)
+        create_draft_release(tag, mp4_path, sidecar_path)
     except subprocess.TimeoutExpired:
-        print("  [error] release upload timed out")
-        cleanup_dir(WORK_DIR)
+        print("  [error] release create timed out")
         return 1
     except Exception as e:
         print(f"  [error] gh release create failed: {e}")
-        cleanup_dir(WORK_DIR)
         return 1
 
-    print(f"  release created: {tag}")
+    print(f"  draft release created: {tag}")
+
+    print("Uploading sidecar ...")
+    if not upload_asset(tag, sidecar_path):
+        _delete_release(tag)
+        return 1
+
+    print("Uploading video ...")
+    if not upload_asset(tag, mp4_path):
+        _delete_release(tag)
+        return 1
+
+    print("Publishing release ...")
+    try:
+        publish_release(tag)
+    except subprocess.TimeoutExpired:
+        print("  [error] publish timed out; will be retried next run.")
+        _delete_release(tag)
+        return 1
+    except Exception as e:
+        print(f"  [error] publish failed: {e}; will be retried next run.")
+        _delete_release(tag)
+        return 1
+
+    print(f"  release published: {tag}")
     cleanup_dir(WORK_DIR)
     print("  cleaned up phone storage.")
     print(f"\nDone. Release tag: {tag}")
