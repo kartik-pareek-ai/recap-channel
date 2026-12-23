@@ -65,5 +65,5 @@ def test_main_pending_failure_keeps_files(tmp_path, monkeypatch, capsys):
     assert rc == 1
     assert (wd / "v.mp4").exists()
     assert (wd / "v.json").exists()
-    out = capsys.readoutr().out
+    out = capsys.readouterr().out
     assert "will be retried next run" in out
