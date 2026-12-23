@@ -1,0 +1,113 @@
+name: phone-source
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (source-...)"
+        required: true
+        type: string
+
+jobs:
+  process:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'source-') }}
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Install ffmpeg and fonts
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
+
+      - name: Determine tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            T="${{ github.event.inputs.tag }}"
+          else
+            T="${{ github.event.release.tag_name }}"
+          fi
+          echo "value=$T" >> $GITHUB_OUTPUT
+          echo "Processing tag: $T"
+
+      - name: Download release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p source_assets
+          gh release download "${{ steps.tag.outputs.value }}" --repo ${{ github.repository }} --dir source_assets
+          ls -la source_assets
+
+      - name: Resolve asset paths
+        id: assets
+        run: |
+          MP4=$(ls source_assets/*.mp4 | head -n 1)
+          META=$(ls source_assets/*.json | head -n 1)
+          echo "mp4=$MP4" >> $GITHUB_OUTPUT
+          echo "meta=$META" >> $GITHUB_OUTPUT
+          echo "mp4=$MP4 meta=$META"
+
+      - name: Check sidecar license (CC BY gate)
+        env:
+          META: ${{ steps.assets.outputs.meta }}
+        run: |
+          python - <<'PY'
+          import json, os, sys
+          sys.path.insert(0, ".")
+          from src.channels import find_channel, is_approved_source
+          from src.downloader import is_cc_by_license
+          meta = json.load(open(os.environ["META"]))
+          ch = find_channel(meta.get("channel"))
+          approved = is_approved_source(ch) if ch else False
+          lic = meta.get("license")
+          ok = is_cc_by_license(lic) or (lic is None and approved)
+          print(f"sidecar license: {lic!r} approved_source={approved} -> {'OK' if ok else 'FAIL'}")
+          if not ok:
+              sys.exit(1)
+          PY
+
+      - name: Run pipeline (local-file mode)
+        id: run
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          PRIVACY_STATUS: ${{ vars.PRIVACY_STATUS }}
+        run: |
+          python -m src.cli \
+            --source-file "${{ steps.assets.outputs.mp4 }}" \
+            --source-meta "${{ steps.assets.outputs.meta }}" \
+            --count 1
+
+      - name: Commit state
+        if: success()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add state/ || true
+          if git diff --cached --quiet; then
+            echo "No state changes to commit"
+          else
+            git commit -m "chore: update seen list and upload log (phone source)"
+            git push
+          fi
+
+      - name: Delete release (success)
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete "${{ steps.tag.outputs.value }}" --repo ${{ github.repository }} --yes --cleanup-tag

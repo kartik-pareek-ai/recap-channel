@@ -2,7 +2,7 @@ name: daily-recap-upload
 
 on:
   schedule:
-    - cron: "0 6 * * 0"   # Sunday 06:00 UTC (once per week)
+    - cron: "0 6 * * 1,3,5,0"   # Mon/Wed/Fri/Sun 06:00 UTC (4/week)
   workflow_dispatch:
     inputs:
       source:
@@ -47,6 +47,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Determine run mode
+        id: mode
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "$(date -u +%u)" = "7" ]; then
+            echo "sunday=true" >> $GITHUB_OUTPUT
+          else
+            echo "sunday=false" >> $GITHUB_OUTPUT
+          fi
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -85,6 +94,7 @@ jobs:
           fi
 
       - name: Run pipeline
+        if: steps.mode.outputs.sunday != 'true'
         env:
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
@@ -102,8 +112,54 @@ jobs:
           ARGS="$ARGS --download-timeout 1800 --deadline 17400"
           python -m src.cli $ARGS
 
+      - name: Sunday: process pending source release (if any)
+        if: steps.mode.outputs.sunday == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          PRIVACY_STATUS: ${{ vars.PRIVACY_STATUS }}
+        run: |
+          TAG=$(gh release list --repo ${{ github.repository }} --json tagName --jq '[.[] | select(.tagName | startswith("source-"))] | .[0].tagName' 2>/dev/null || true)
+          if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
+            echo "No pending source release; exiting cleanly."
+            exit 0
+          fi
+          echo "Processing pending release: $TAG"
+          mkdir -p source_assets
+          gh release download "$TAG" --repo ${{ github.repository }} --dir source_assets
+          MP4=$(ls source_assets/*.mp4 | head -n 1)
+          META=$(ls source_assets/*.json | head -n 1)
+          export META="$META"
+          python - <<'PY'
+          import json, os, sys
+          sys.path.insert(0, ".")
+          from src.channels import find_channel, is_approved_source
+          from src.downloader import is_cc_by_license
+          meta = json.load(open(os.environ["META"]))
+          ch = find_channel(meta.get("channel"))
+          approved = is_approved_source(ch) if ch else False
+          lic = meta.get("license")
+          ok = is_cc_by_license(lic) or (lic is None and approved)
+          print(f"sidecar license: {lic!r} -> {'OK' if ok else 'FAIL'}")
+          if not ok:
+              sys.exit(1)
+          PY
+          python -m src.cli --source-file "$MP4" --source-meta "$META" --count 1
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add state/ || true
+          if git diff --cached --quiet; then
+            echo "No state changes to commit"
+          else
+            git commit -m "chore: update seen list and upload log (phone source)"
+            git push
+          fi
+          gh release delete "$TAG" --repo ${{ github.repository }} --yes --cleanup-tag
+
       - name: Commit state
-        if: ${{ github.event.inputs.dry_run != 'true' }}
+        if: ${{ github.event.inputs.dry_run != 'true' && steps.mode.outputs.sunday != 'true' }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"

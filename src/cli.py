@@ -76,6 +76,8 @@ def parse_args(argv=None):
                    help="Overall pipeline deadline seconds (default 18000)")
     p.add_argument("--state-dir", default="state", help="State directory (default: state)")
     p.add_argument("--out-dir", default=None, help="Download output directory")
+    p.add_argument("--source-file", default=None, help="Local source mp4 (phone handoff mode)")
+    p.add_argument("--source-meta", default=None, help="Sidecar JSON for --source-file")
     p.add_argument("--privacy", default=os.environ.get("PRIVACY_STATUS", "public"),
                    choices=["public", "unlisted", "private"])
     return p.parse_args(argv)
@@ -103,6 +105,8 @@ def main(argv=None):
         "privacy": args.privacy,
         "download_timeout": args.download_timeout,
         "deadline_seconds": args.deadline,
+        "source_file": args.source_file,
+        "source_meta": args.source_meta,
     }
     summary = pipeline.run_pipeline(config)
     print("\n=== SUMMARY ===")

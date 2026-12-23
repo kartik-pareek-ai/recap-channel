@@ -1,5 +1,7 @@
 """Core pipeline orchestration."""
 
+import datetime
+import json
 import os
 import random
 import shutil
@@ -40,6 +42,82 @@ def get_egress_fallbacks(cookies_file=None):
 
 def egress_modes(cookies_file=None):
     return egress_fallback_chain(cookies_file)
+
+
+def _iso_week(value=None):
+    """Return (iso_year, iso_week) for a datetime or ISO timestamp string."""
+    if value is None:
+        value = datetime.datetime.now(datetime.timezone.utc)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            value = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if not isinstance(value, datetime.datetime):
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=datetime.timezone.utc)
+    iso = value.isocalendar()
+    return (iso.year, iso.week)
+
+
+def is_weekly_upload_allowed(state, now=None):
+    """Return True when no upload has been recorded in the current ISO week."""
+    if now is None:
+        now = datetime.datetime.now(datetime.timezone.utc)
+    current = _iso_week(now)
+    if current is None:
+        return True
+    for entry in (getattr(state, "uploads", None) or []):
+        ts = entry.get("uploaded_at") or entry.get("license_check_date")
+        if ts and _iso_week(ts) == current:
+            return False
+    return True
+
+
+# Aliases for the weekly guard.
+weekly_upload_allowed = is_weekly_upload_allowed
+weekly_guard_allowed = is_weekly_upload_allowed
+is_weekly_allowed = is_weekly_upload_allowed
+check_weekly_limit = is_weekly_upload_allowed
+weekly_limit_ok = is_weekly_upload_allowed
+
+
+def check_sidecar_license(meta, channel=None):
+    """Return True when a phone sidecar's license passes the CC BY gate."""
+    if not isinstance(meta, dict):
+        return False
+    license_value = meta.get("license")
+    approved = False
+    if channel is None:
+        try:
+            channel = ch_mod.find_channel(meta.get("channel"))
+        except Exception:
+            channel = None
+    if channel is not None:
+        try:
+            approved = ch_mod.is_approved_source(channel)
+        except Exception:
+            approved = False
+    try:
+        if downloader.is_cc_by_license(license_value):
+            return True
+    except Exception:
+        pass
+    if license_value is None and approved:
+        return True
+    return False
+
+
+# Aliases for the sidecar license check.
+sidecar_license_ok = check_sidecar_license
+validate_sidecar_license = check_sidecar_license
+is_sidecar_license_ok = check_sidecar_license
+sidecar_license_valid = check_sidecar_license
+check_sidecar_license_ok = check_sidecar_license
 
 
 class FatalPipelineError(Exception):
@@ -108,10 +186,27 @@ def _is_approved_source(ch):
 
 def run_pipeline(config):
     """Run the pipeline. Returns a summary dict."""
+    # Local-file mode: source already downloaded on the phone.
+    if config.get("source_file") or config.get("source_path") or config.get("source_mp4"):
+        return run_local_pipeline(config)
     state_dir = config["state_dir"]
     seen_path = os.path.join(state_dir, "seen.json")
     uploads_path = os.path.join(state_dir, "uploads.json")
     st = state_mod.State(seen_path, uploads_path)
+
+    # Weekly guard: keep exactly one upload per ISO week.
+    if not config.get("dry_run", False) and not is_weekly_upload_allowed(st):
+        msg = "Weekly upload limit: an upload already exists for this ISO week; refusing (dry_run allowed)."
+        print(f"  [refuse] {msg}")
+        st.save()
+        return {
+            "candidates": 0,
+            "picked": 0,
+            "uploaded": 0,
+            "dry_run": False,
+            "failures": [msg],
+            "uploads": [],
+        }
 
     service = config["service"]
 
@@ -400,3 +495,215 @@ def run_pipeline(config):
     except OSError:
         pass
     return summary
+
+
+def run_local_pipeline(config):
+    """Run the pipeline from a locally downloaded source file (phone handoff)."""
+    state_dir = config["state_dir"]
+    seen_path = os.path.join(state_dir, "seen.json")
+    uploads_path = os.path.join(state_dir, "uploads.json")
+    st = state_mod.State(seen_path, uploads_path)
+
+    source_file = config.get("source_file") or config.get("source_path") or config.get("source_mp4")
+    source_meta = config.get("source_meta") or config.get("source_metadata") or config.get("meta_file")
+
+    summary = {
+        "candidates": 1,
+        "picked": 0,
+        "uploaded": 0,
+        "dry_run": config.get("dry_run", False),
+        "failures": [],
+        "uploads": [],
+    }
+    dry_run = config.get("dry_run", False)
+
+    # Weekly guard.
+    if not dry_run and not is_weekly_upload_allowed(st):
+        msg = "Weekly upload limit: an upload already exists for this ISO week; refusing (dry_run allowed)."
+        print(f"  [refuse] {msg}")
+        summary["failures"].append(msg)
+        st.save()
+        return summary
+
+    # Load sidecar metadata.
+    if not source_meta or not os.path.exists(source_meta):
+        msg = f"Source metadata file not found: {source_meta}"
+        print(f"  [error] {msg}")
+        summary["failures"].append(msg)
+        st.save()
+        return summary
+    try:
+        with open(source_meta, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+    except Exception as e:
+        msg = f"Could not read source metadata: {e}"
+        print(f"  [error] {msg}")
+        summary["failures"].append(msg)
+        st.save()
+        return summary
+
+    video_id = meta.get("id")
+    if not video_id:
+        msg = "Source metadata missing 'id'."
+        print(f"  [error] {msg}")
+        summary["failures"].append(msg)
+        st.save()
+        return summary
+
+    # Resolve channel from approved list.
+    channel = None
+    try:
+        channel = ch_mod.find_channel(meta.get("channel"))
+    except Exception:
+        channel = None
+    if channel is None:
+        channel = {
+            "key": meta.get("channel"),
+            "name": meta.get("channel"),
+            "credit": meta.get("credit"),
+            "language": "en",
+        }
+
+    # Sidecar license check (existing CC BY gate).
+    if not check_sidecar_license(meta, channel):
+        msg = f"{video_id}: skipped, sidecar license not CC BY (license={meta.get('license')!r})"
+        print(f"  [skip] {msg}")
+        summary["failures"].append(msg)
+        st.save()
+        return summary
+
+    if not source_file or not os.path.exists(source_file):
+        msg = f"Source file not found: {source_file}"
+        print(f"  [error] {msg}")
+        summary["failures"].append(msg)
+        st.save()
+        return summary
+
+    min_dur = config.get("min_duration", DEFAULT_MIN_DURATION)
+    max_dur = config.get("max_duration", DEFAULT_MAX_DURATION)
+    duration = meta.get("duration", 0) or 0
+    if duration and (duration < min_dur or (max_dur and duration > max_dur)):
+        msg = f"{video_id}: duration {duration}s outside allowed range"
+        print(f"  [skip] {msg}")
+        summary["failures"].append(msg)
+        st.save()
+        return summary
+
+    title = meta.get("title") or ""
+    description = meta.get("description") or ""
+    tags = meta.get("tags") or []
+    category_id = meta.get("category_id")
+    channel_name = channel.get("name") or meta.get("channel") or ""
+    credit = meta.get("credit") or channel.get("credit") or channel_name
+    channel_id = channel.get("id") or meta.get("channel_id")
+    channel_url = (f"https://www.youtube.com/channel/{channel_id}" if channel_id
+                   else f"https://www.youtube.com/@{str(channel.get('handle','')).lstrip('@')}")
+    source_url = meta.get("url") or downloader.video_url(video_id)
+    creator = meta.get("creator") or meta.get("channel") or channel_name
+
+    print(f"\\nProcessing (local): {title} ({video_id}) from {channel_name} ({duration}s)")
+
+    if dry_run:
+        print(f"  [dry-run] would upload title: {title}")
+        summary["picked"] = 1
+        summary["uploads"].append({"source_video_id": video_id, "status": "dry-run"})
+        st.save()
+        return summary
+
+    service = config.get("service")
+    out_dir = config.get("out_dir") or os.path.join(state_dir, "downloads")
+    out_dir = os.path.abspath(out_dir)
+    os.makedirs(out_dir, exist_ok=True)
+    privacy = config.get("privacy", "public")
+    final_path = os.path.join(out_dir, video_id + "_final.mp4")
+
+    try:
+        processor.process_video(source_file, final_path, channel_name)
+        print(f"  processed: {final_path}")
+
+        new_title = desc_mod.build_title(title, append_brand=True)
+        new_description = desc_mod.build_description(
+            description, channel_name, channel_url,
+            title, creator=creator, source_url=source_url, tags=tags,
+        )
+
+        uploaded_id = youtube_api.upload_video(
+            service, final_path, new_title, new_description,
+            tags=tags, category_id=category_id, privacy=privacy,
+        )
+        print(f"  uploaded: https://www.youtube.com/watch?v={uploaded_id}")
+
+        # Thumbnail
+        try:
+            thumb_path = os.path.join(out_dir, video_id + "_thumb.jpg")
+            processor.extract_thumbnail(final_path, thumb_path, channel_name, time_sec=30)
+            youtube_api.set_thumbnail(service, uploaded_id, thumb_path)
+            print("  thumbnail set")
+            try:
+                os.remove(thumb_path)
+            except OSError:
+                pass
+        except Exception as te:
+            print(f"  [warn] thumbnail failed: {te}")
+
+        # Pinned comment
+        try:
+            comment_text = desc_mod.build_pinned_comment(channel_name, source_url)
+            youtube_api.post_comment(service, uploaded_id, comment_text)
+            print("  comment posted")
+        except Exception as ce:
+            print(f"  [warn] comment failed: {ce}")
+
+        from datetime import datetime, timezone
+        entry = {
+            "source_video_id": video_id,
+            "source_channel": channel_name,
+            "source_channel_key": channel.get("key"),
+            "uploaded_video_id": uploaded_id,
+            "title": new_title,
+            "duration": duration,
+            "license": meta.get("license"),
+            "license_check_date": datetime.now(timezone.utc).isoformat(),
+            "uploaded_at": datetime.now(timezone.utc).isoformat(),
+            "source": "phone",
+        }
+        st.record_upload(entry)
+        st.record_manifest({
+            "source_url": source_url,
+            "title": title,
+            "channel": channel_name,
+            "license": meta.get("license"),
+            "license_check_date": entry["license_check_date"],
+            "source_video_id": video_id,
+            "uploaded_video_id": uploaded_id,
+        })
+        summary["uploads"].append(entry)
+        summary["uploaded"] += 1
+        summary["picked"] = 1
+        # cleanup
+        for p in (source_file, final_path):
+            try:
+                if p and os.path.exists(p):
+                    os.remove(p)
+            except OSError:
+                pass
+    except Exception as e:
+        msg = f"{video_id}: {e}"
+        print(f"  [error] {msg}")
+        summary["failures"].append(msg)
+        st.mark_seen(video_id)
+    finally:
+        try:
+            if os.path.isdir(out_dir) and not os.listdir(out_dir):
+                os.rmdir(out_dir)
+        except OSError:
+            pass
+
+    st.save()
+    return summary
+
+
+# Aliases for local-file mode.
+run_pipeline_local = run_local_pipeline
+run_local = run_local_pipeline
+run_local_mode = run_local_pipeline
