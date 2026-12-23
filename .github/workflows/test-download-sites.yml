@@ -1,0 +1,47 @@
+name: test-download-sites
+
+on:
+  workflow_dispatch:
+    inputs:
+      video_url:
+        description: "YouTube video URL to test (default: Rick Astley)"
+        required: false
+        default: "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        type: string
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Install Python deps
+        run: |
+          pip install requests playwright
+          playwright install chromium --with-deps
+
+      - name: Run site tests
+        run: |
+          python scripts/test_download_sites.py
+        env:
+          VIDEO_URL: ${{ github.event.inputs.video_url }}
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: download-site-results
+          path: /tmp/dltest/
+          retention-days: 7
