@@ -12,7 +12,6 @@ import random
 import shutil
 import subprocess
 import sys
-import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -28,6 +27,8 @@ MIN_DURATION = 1200
 MAX_DURATION = 14400
 MAX_BYTES = int(1.8 * 1024 * 1024 * 1024)
 WORK_DIR = ROOT / "phone_downloads"
+MAX_CHANNEL_TRIES = 3
+MAX_CANDIDATE_TRIES = 5
 
 
 def gh_api_json(path):
@@ -62,15 +63,10 @@ def load_seen_ids():
             continue
         if path.endswith("seen.json") and isinstance(data, list):
             seen.update(str(x) for x in data)
-        elif path.endswith("uploads.json") and isinstance(data, list):
+        elif isinstance(data, list):
             for entry in data:
                 if isinstance(entry, dict) and entry.get("source_video_id"):
                     seen.add(str(entry["source_video_id"]))
-        elif path.endswith("manifest.json") and isinstance(data, list):
-            for entry in data:
-                if isinstance(entry, dict) and entry.get("source_video_id"):
-                    seen.add(str(entry["source_video_id"]))
-    # Also read local state if present.
     for local in (ROOT / "state" / "seen.json", ROOT / "state" / "uploads.json"):
         if local.exists():
             try:
@@ -89,9 +85,11 @@ def load_seen_ids():
 
 def channel_url(c):
     if c.get("id"):
-        return f"https://www.youtube.com/channel/{c['id']}"
-    handle = str(c.get("handle", "")).lstrip("@")
-    return f"https://www.youtube.com/@{handle}"
+        base = f"https://www.youtube.com/channel/{c['id']}"
+    else:
+        handle = str(c.get("handle", "")).lstrip("@")
+        base = f"https://www.youtube.com/@{handle}"
+    return base + "/videos"
 
 
 def video_url(vid):
@@ -107,12 +105,18 @@ def is_approved(c):
 
 def fetch_flat(url):
     import yt_dlp
-    opts = {"extract_flat": True, "quiet": True, "skip_download": True, "ignoreerrors": True}
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "extract_flat": "in_playlist",
+        "skip_download": True,
+        "ignoreerrors": True,
+    }
     with yt_dlp.YoutubeDL(opts) as ydl:
         try:
             info = ydl.extract_info(url, download=False)
         except Exception as e:
-            print(f"  [warn] could not list {url}: {e}")
+            print(f"  [warn] could not list channel: {e}")
             return []
         if not info:
             return []
@@ -122,7 +126,7 @@ def fetch_flat(url):
 def fetch_meta(vid):
     import yt_dlp
     url = video_url(vid)
-    opts = {"quiet": True, "skip_download": True}
+    opts = {"quiet": True, "no_warnings": True, "skip_download": True}
     with yt_dlp.YoutubeDL(opts) as ydl:
         try:
             return ydl.extract_info(url, download=False)
@@ -131,58 +135,67 @@ def fetch_meta(vid):
             return None
 
 
-def collect_candidates():
+def pick_candidate():
     seen_ids = load_seen_ids()
     print(f"Loaded {len(seen_ids)} already-seen video ids.")
-    allowed = ch_mod.get_channels("all")
-    candidates = []
-    for c in allowed:
-        url = channel_url(c)
-        print(f"Listing {c.get('name')} ...")
-        entries = fetch_flat(url)
+    allowed = list(ch_mod.get_channels("all"))
+    random.shuffle(allowed)
+
+    for channel in allowed[:MAX_CHANNEL_TRIES]:
+        name = channel.get("name")
+        print(f"Checking channel {name}...")
+        entries = fetch_flat(channel_url(channel))
+        candidates = []
         for e in entries:
             if not isinstance(e, dict):
                 continue
             vid = e.get("id")
-            if not vid:
-                continue
-            if str(vid) in seen_ids:
+            if not vid or str(vid) in seen_ids:
                 continue
             dur = e.get("duration")
-            title = e.get("title") or ""
-            license_value = e.get("license")
-            description = e.get("description") or ""
-            # Fetch full metadata if duration or license missing.
-            if dur is None or license_value is None:
-                full = fetch_meta(vid)
-                if full:
-                    dur = full.get("duration", dur)
-                    license_value = full.get("license", license_value)
-                    title = full.get("title", title)
-                    description = full.get("description", description)
             if dur is None:
                 continue
             if dur < MIN_DURATION or dur > MAX_DURATION:
                 continue
-            approved = is_approved(c)
+            candidates.append((str(vid), e, dur))
+        if not candidates:
+            print(f"  no matching videos in {name}")
+            continue
+
+        random.shuffle(candidates)
+        for vid, entry, dur in candidates[:MAX_CANDIDATE_TRIES]:
+            print(f"  checking {entry.get('title', vid)} ({dur}s)...")
+            info = fetch_meta(vid)
+            if not info:
+                continue
+            duration = info.get("duration", dur)
+            if duration is None or duration < MIN_DURATION or duration > MAX_DURATION:
+                continue
+            license_value = info.get("license")
+            approved = is_approved(channel)
             if is_cc_by_license(license_value):
                 pass
             elif license_value is None and approved:
                 pass
             else:
                 continue
-            candidates.append({
-                "id": str(vid),
+
+            title = info.get("title") or entry.get("title") or ""
+            description = info.get("description") or entry.get("description") or ""
+            print(f"Picked video {title} ({duration}s)")
+            return {
+                "id": vid,
                 "title": title,
-                "duration": int(dur),
+                "duration": int(duration),
                 "license": license_value,
                 "description": description,
-                "channel": c.get("name"),
-                "credit": c.get("credit"),
-                "channel_key": c.get("key"),
+                "channel": channel.get("name"),
+                "credit": channel.get("credit"),
+                "channel_key": channel.get("key"),
                 "url": video_url(vid),
-            })
-    return candidates
+            }
+
+    return None
 
 
 def download_video(cand, out_dir):
@@ -191,6 +204,8 @@ def download_video(cand, out_dir):
     template = str(out_dir / f"{vid}.%(ext)s")
     cmd = [
         "yt-dlp",
+        "--quiet",
+        "--no-warnings",
         "-f", DEFAULT_FORMAT,
         "--no-playlist",
         "--merge-output-format", "mp4",
@@ -199,7 +214,7 @@ def download_video(cand, out_dir):
         "-S", "res:1080",
         url,
     ]
-    print(f"  downloading {vid} ...")
+    print("Downloading...")
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
     except subprocess.TimeoutExpired:
@@ -211,7 +226,6 @@ def download_video(cand, out_dir):
     lines = [ln for ln in (proc.stdout or "").splitlines() if ln.strip()]
     path = lines[-1].strip() if lines else None
     if not path or not os.path.exists(path):
-        # fallback: newest mp4 in out_dir
         try:
             files = sorted(
                 (str(p) for p in out_dir.glob(f"{vid}*.mp4")),
@@ -244,70 +258,66 @@ def main():
     cleanup_dir(WORK_DIR)
 
     print("Recap phone fetch starting.")
-    candidates = collect_candidates()
-    print(f"Found {len(candidates)} unseen candidate videos.")
-    if not candidates:
-        print("No candidates available. Exiting.")
+    cand = pick_candidate()
+    if not cand:
+        print("No candidate produced a usable video.")
+        cleanup_dir(WORK_DIR)
         return 1
 
-    random.shuffle(candidates)
-    for cand in candidates:
-        print(f"\nTrying: {cand['title']} ({cand['id']}) from {cand['channel']} ({cand['duration']}s)")
-        mp4_path = download_video(cand, WORK_DIR)
-        if not mp4_path:
-            continue
-        size = os.path.getsize(mp4_path)
-        print(f"  downloaded: {mp4_path} ({size / (1024*1024):.1f} MB)")
-        if size > MAX_BYTES:
-            print(f"  file too large ({size/(1024**3):.2f} GB > 1.8 GB), skipping and trying another")
-            try:
-                os.remove(mp4_path)
-            except OSError:
-                pass
-            continue
-
-        sidecar_path = WORK_DIR / f"{cand['id']}.json"
-        sidecar = {
-            "id": cand["id"],
-            "url": cand["url"],
-            "title": cand["title"],
-            "channel": cand["channel"],
-            "credit": cand["credit"],
-            "license": cand["license"],
-            "duration": cand["duration"],
-            "description": cand["description"],
-            "channel_key": cand["channel_key"],
-        }
-        sidecar_path.write_text(json.dumps(sidecar, indent=2, ensure_ascii=False), encoding="utf-8")
-
-        tag = "source-" + datetime.now().strftime("%Y%m%d-%H%M%S")
-        print(f"  creating release {tag} ...")
-        cmd = [
-            "gh", "release", "create", tag,
-            str(mp4_path), str(sidecar_path),
-            "--repo", REPO,
-            "--title", f"Source {cand['id']}",
-            "--notes", f"Phone-fetched source video {cand['id']} ({cand['channel']}).",
-        ]
-        try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
-        except subprocess.TimeoutExpired:
-            print("  [error] release upload timed out")
-            continue
-        if proc.returncode != 0:
-            print(f"  [error] gh release create failed: {(proc.stderr or proc.stdout).strip()[-400:]}")
-            continue
-
-        print(f"  release created: {tag}")
-        # Cleanup all temp files.
+    mp4_path = download_video(cand, WORK_DIR)
+    if not mp4_path:
         cleanup_dir(WORK_DIR)
-        print("  cleaned up phone storage.")
-        print(f"\nDone. Release tag: {tag}")
-        return 0
+        return 1
+    size = os.path.getsize(mp4_path)
+    print(f"  downloaded: {mp4_path} ({size / (1024*1024):.1f} MB)")
+    if size > MAX_BYTES:
+        print(f"  file too large ({size/(1024**3):.2f} GB > 1.8 GB), remove and retry later")
+        try:
+            os.remove(mp4_path)
+        except OSError:
+            pass
+        cleanup_dir(WORK_DIR)
+        return 1
 
-    print("\nNo candidate produced a usable release.")
+    sidecar_path = WORK_DIR / f"{cand['id']}.json"
+    sidecar = {
+        "id": cand["id"],
+        "url": cand["url"],
+        "title": cand["title"],
+        "channel": cand["channel"],
+        "credit": cand["credit"],
+        "license": cand["license"],
+        "duration": cand["duration"],
+        "description": cand["description"],
+        "channel_key": cand["channel_key"],
+    }
+    sidecar_path.write_text(json.dumps(sidecar, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    tag = "source-" + datetime.now().strftime("%Y%m%d-%H%M%S")
+    print(f"Creating release {tag} ...")
+    cmd = [
+        "gh", "release", "create", tag,
+        str(mp4_path), str(sidecar_path),
+        "--repo", REPO,
+        "--title", f"Source {cand['id']}",
+        "--notes", f"Phone-fetched source video {cand['id']} ({cand['channel']}).",
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
+    except subprocess.TimeoutExpired:
+        print("  [error] release upload timed out")
+        cleanup_dir(WORK_DIR)
+        return 1
+    if proc.returncode != 0:
+        print(f"  [error] gh release create failed: {(proc.stderr or proc.stdout).strip()[-400:]}")
+        cleanup_dir(WORK_DIR)
+        return 1
+
+    print(f"  release created: {tag}")
     cleanup_dir(WORK_DIR)
-    return 1
+    print("  cleaned up phone storage.")
+    print(f"\nDone. Release tag: {tag}")
+    return 0
 
 
 if __name__ == "__main__":
