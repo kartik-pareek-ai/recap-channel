@@ -20,7 +20,7 @@ def test_multi_candidate_metadata_retry():
     ]
     with patch("src.pipeline.youtube_api.list_channel_videos", return_value=vids), \
          patch("src.pipeline.random.shuffle", side_effect=lambda x: None), \
-         patch("src.pipeline.downloader.fetch_info", side_effect=[RuntimeError("boom"), {"license": "Creative Commons Attribution license (reuse allowed)"}]), \
+         patch("src.pipeline.downloader.fetch_info", side_effect=[{"license": "Creative Commons Attribution license (reuse allowed)"}, RuntimeError("boom"), {"license": "Creative Commons Attribution license (reuse allowed)"}]), \
          patch("src.pipeline.downloader.download", return_value="/tmp/fake.mp4"), \
          patch("src.pipeline.processor.process_video", return_value=None), \
          patch("src.pipeline.youtube_api.upload_video", return_value="UPX"), \
