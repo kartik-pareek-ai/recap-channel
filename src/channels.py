@@ -29,7 +29,7 @@ ENGLISH_CHANNELS = [
 ]
 
 HINDI_CHANNELS = [
-    {"key": "tohid_explain", "name": "TOHID EXPLAIN", "handle": "TOHIDEXPLAIN", "credit": "@TOHIDEXPLAIN", "language": "hi"},
+    {"key": "tohid_explain", "name": "TOHID EXPLAIN", "handle": "TOHIDEXPLAIN", "id": "UCAU_YnLXXQOAVljYHh-ygRA", "credit": "@TOHIDEXPLAIN", "language": "hi"},
 ]
 
 # Default source set: English only.
