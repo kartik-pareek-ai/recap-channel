@@ -24,7 +24,7 @@ The pipeline uses the refresh token to upload videos to your YouTube channel.
    - Settings (gear) -> "Use your own OAuth credentials" -> paste client_id and client_secret.
    - Select scopes above -> Authorize APIs -> sign in with the Google account that owns the target YouTube channel -> allow.
    - Exchange authorization code for tokens -> copy the `refresh_token`.
-6. Add GitHub secrets to `kartik-pareek-ai/recap-channel`:
+6. Add GitHub secrets to `kartikkparik/recap-channel`:
    - `YOUTUBE_CLIENT_ID`
    - `YOUTUBE_CLIENT_SECRET`
    - `YOUTUBE_REFRESH_TOKEN`

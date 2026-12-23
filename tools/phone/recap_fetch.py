@@ -24,7 +24,7 @@ if str(ROOT) not in sys.path:
 from src import channels as ch_mod
 from src.downloader import DEFAULT_FORMAT, is_cc_by_license
 
-REPO = "kartik-pareek-ai/recap-channel"
+REPO = "kartikkparik/recap-channel"
 MIN_DURATION = 1200
 MAX_DURATION = 14400
 MAX_BYTES = int(1.8 * 1024 * 1024 * 1024)
