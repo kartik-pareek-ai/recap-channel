@@ -40,8 +40,6 @@ def build_description(original_description, channel_name, channel_url, original_
     parts.append(f"Original title: {original_title}")
     if creator:
         parts.append(f"Creator: {creator}")
-    if source_url:
-        parts.append(f"Source: {source_url}")
     parts.append(f"License: CC BY 4.0 — {LICENSE_URL}")
     parts.append("")
     parts.append(_hashtags(tags, original_title))
@@ -62,6 +60,6 @@ def build_title(original_title, append_brand=True):
     return original_title[:100]
 
 
-def build_pinned_comment(channel_name, source_url):
-    return (f"Original recap by {channel_name}: {source_url}. "
-            f"All credit to them. Re-uploaded under CC BY with credit. Which series next?")
+def build_pinned_comment(channel_name, source_url=None):
+    return (f"Original recap by {channel_name}. All credit to them. "
+            f"Re-uploaded under CC BY with credit. Which series next?")

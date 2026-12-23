@@ -7,7 +7,8 @@ def test_build_description_template():
     assert "This video reuses a recap by SrcChan" in d
     assert "Original title: Orig Title" in d
     assert "Creator: Creator" in d
-    assert "Source: https://yt/v" in d
+    assert "Source:" not in d
+    assert "https://yt/v" not in d
     assert "https://creativecommons.org/licenses/by/4.0/" in d
     assert "Manga panels and artwork" in d
     low = d.lower()
@@ -22,5 +23,7 @@ def test_build_title_appends_brand():
 
 def test_pinned_comment():
     c = description.build_pinned_comment("SrcChan", "https://yt/v")
-    assert "Original recap by SrcChan: https://yt/v" in c
+    assert "Original recap by SrcChan" in c
+    assert "https://yt/v" not in c
+    assert "Source:" not in c
     assert "Which series next?" in c
