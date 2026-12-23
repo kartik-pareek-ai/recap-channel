@@ -76,3 +76,7 @@ Never contains "fair use", "no copyright intended" or "I do not own".
 ```bash
 pytest
 ```
+
+## Phone fetch
+
+See [docs/PHONE_FETCH.md](docs/PHONE_FETCH.md).
