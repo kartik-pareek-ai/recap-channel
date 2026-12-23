@@ -44,6 +44,18 @@ def egress_modes(cookies_file=None):
     return egress_fallback_chain(cookies_file)
 
 
+def _force(config):
+    """Return True when the run should bypass day/weekly guards."""
+    if not isinstance(config, dict):
+        return False
+    value = config.get("force", None)
+    if value is None:
+        value = config.get("force_upload", config.get("bypass_guards", config.get("bypass_guard", False)))
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
 def _iso_week(value=None):
     """Return (iso_year, iso_week) for a datetime or ISO timestamp string."""
     if value is None:
@@ -249,7 +261,7 @@ def run_pipeline(config):
     st = state_mod.State(seen_path, uploads_path)
 
     # Weekly guard: keep exactly one upload per ISO week.
-    if not config.get("dry_run", False) and not is_weekly_upload_allowed(st):
+    if not config.get("dry_run", False) and not _force(config) and not is_weekly_upload_allowed(st):
         msg = "Weekly upload limit: an upload already exists for this ISO week; refusing (dry_run allowed)."
         print(f"  [refuse] {msg}")
         st.save()
@@ -263,7 +275,7 @@ def run_pipeline(config):
         }
 
     # Upload-day guard (Sunday IST by default).
-    if not config.get("dry_run", False) and not is_upload_day_allowed(
+    if not config.get("dry_run", False) and not _force(config) and not is_upload_day_allowed(
             None, config.get("upload_weekday", os.environ.get("UPLOAD_WEEKDAY", "0"))):
         msg = "waiting for Sunday: uploads are only allowed on the configured weekday (Asia/Kolkata)."
         print(f"  [refuse] {msg}")
@@ -587,7 +599,7 @@ def run_local_pipeline(config):
     dry_run = config.get("dry_run", False)
 
     # Weekly guard.
-    if not dry_run and not is_weekly_upload_allowed(st):
+    if not dry_run and not _force(config) and not is_weekly_upload_allowed(st):
         msg = "Weekly upload limit: an upload already exists for this ISO week; refusing (dry_run allowed)."
         print(f"  [refuse] {msg}")
         summary["failures"].append(msg)
@@ -595,7 +607,7 @@ def run_local_pipeline(config):
         return summary
 
     # Upload-day guard (Sunday IST by default).
-    if not dry_run and not is_upload_day_allowed(
+    if not dry_run and not _force(config) and not is_upload_day_allowed(
             None, config.get("upload_weekday", os.environ.get("UPLOAD_WEEKDAY", "0"))):
         msg = "waiting for Sunday: uploads are only allowed on the configured weekday (Asia/Kolkata)."
         print(f"  [refuse] {msg}")

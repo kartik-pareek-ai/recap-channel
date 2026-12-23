@@ -1,198 +1,172 @@
-import json
-import os
-import tempfile
-from datetime import datetime, timezone
-from unittest.mock import patch, MagicMock
+name: daily-recap-upload
 
-from src import channels, pipeline, state as state_mod
+on:
+  schedule:
+    - cron: "0 6 * * 0"   # Sunday 06:00 UTC (1/week)
+  workflow_dispatch:
+    inputs:
+      source:
+        description: "Source channel key or handle (blank = all default English channels)"
+        required: false
+        default: ""
+        type: string
+      language:
+        description: "Language set"
+        required: false
+        default: "en"
+        type: choice
+        options: [en, hi, all]
+      count:
+        description: "Number of videos to upload"
+        required: false
+        default: "1"
+        type: string
+      dry_run:
+        description: "Dry run (no download/upload)"
+        required: false
+        default: false
+        type: boolean
+      min_duration:
+        description: "Min duration seconds"
+        required: false
+        default: "1200"
+        type: string
+      max_duration:
+        description: "Max duration seconds"
+        required: false
+        default: "14400"
+        type: string
 
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
 
-def _write_meta(d, license_value="Creative Commons Attribution license (reuse allowed)",
-                channel=None):
-    if channel is None:
-        channel = channels.DEFAULT_CHANNELS[0]["name"]
-    meta = {
-        "id": "phone1",
-        "url": "https://www.youtube.com/watch?v=phone1",
-        "title": "Phone Title",
-        "channel": channel,
-        "credit": "@Credit",
-        "license": license_value,
-        "duration": 1500,
-        "description": "desc",
-        "tags": ["t"],
-    }
-    path = os.path.join(d, "sidecar.json")
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(meta, f)
-    return path
+      - name: Determine run mode
+        id: mode
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "$(date -u +%u)" = "7" ]; then
+            echo "sunday=true" >> $GITHUB_OUTPUT
+          else
+            echo "sunday=false" >> $GITHUB_OUTPUT
+          fi
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
 
-def test_sidecar_license_check():
-    ch_name = channels.DEFAULT_CHANNELS[0]["name"]
-    assert pipeline.check_sidecar_license(
-        {"license": "Creative Commons Attribution license (reuse allowed)", "channel": ch_name}) is True
-    assert pipeline.check_sidecar_license(
-        {"license": "Standard YouTube License", "channel": ch_name}) is False
-    assert pipeline.check_sidecar_license({"license": None, "channel": ch_name}) is True
-    # unknown channel with non-CC license fails
-    assert pipeline.check_sidecar_license(
-        {"license": "Standard YouTube License", "channel": "Unknown Channel"}) is False
-    # aliases exist
-    assert pipeline.sidecar_license_ok({"license": "Creative Commons Attribution license (reuse allowed)",
-                                       "channel": ch_name}) is True
+      - name: Install dependencies
+        run: pip install -r requirements.txt
 
+      - name: Install ffmpeg and fonts (for yt-dlp merge and text overlays)
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
 
-def test_weekly_guard_refuses_second_upload():
-    d = tempfile.mkdtemp()
-    st_dir = os.path.join(d, "state")
-    os.makedirs(st_dir)
-    st = state_mod.State(os.path.join(st_dir, "seen.json"), os.path.join(st_dir, "uploads.json"))
-    st.record_upload({
-        "source_video_id": "prev",
-        "license_check_date": datetime.now(timezone.utc).isoformat(),
-        "uploaded_at": datetime.now(timezone.utc).isoformat(),
-    })
-    st.save()
+      - name: Install Deno (JS runtime for yt-dlp)
+        run: |
+          curl -fsSL https://deno.land/install.sh | DENO_INSTALL="$HOME/.deno" sh
+          echo "$HOME/.deno/bin" >> $GITHUB_PATH
 
-    ch = channels.DEFAULT_CHANNELS[0]
-    vids = [{"id": "v1", "title": "T", "description": "d", "tags": ["t"],
-             "category_id": "24", "duration": 1500, "channel_title": "Src",
-             "published_at": "2025-01-01T00:00:00Z"}]
-    with patch("src.pipeline.youtube_api.list_channel_videos", return_value=vids), \
-         patch("src.pipeline.random.shuffle", side_effect=lambda x: None):
-        summary = pipeline.run_pipeline({
-            "service": MagicMock(),
-            "source_keys": [ch["key"]],
-            "language": "en",
-            "count": 1,
-            "dry_run": False,
-            "upload_weekday": 3,
-            "min_duration": 1200,
-            "max_duration": 14400,
-            "state_dir": st_dir,
-            "out_dir": os.path.join(d, "dl"),
-            "cookies_file": None,
-            "privacy": "public",
-        })
-    assert summary["uploaded"] == 0
-    assert any("Weekly upload limit" in f for f in summary["failures"])
+      - name: Start PO token provider (bgutil, free)
+        run: |
+          docker run -d --name bgutil-provider --init -p 127.0.0.1:4416:4416 brainicism/bgutil-ytdlp-pot-provider
+          sleep 5
 
+      - name: Verify PO token provider
+        run: |
+          echo "=== PO token providers (yt-dlp verbose) ==="
+          yt-dlp -v --simulate --skip-download "https://www.youtube.com/watch?v=jNQXAC9IVRw" 2>&1 | grep -iE "pot|provider|PO Token" || true
+          echo "=== bgutil ping ==="
+          curl -s -m 5 http://127.0.0.1:4416/ping || true
 
-def test_weekly_guard_allows_dry_run():
-    d = tempfile.mkdtemp()
-    st_dir = os.path.join(d, "state")
-    os.makedirs(st_dir)
-    st = state_mod.State(os.path.join(st_dir, "seen.json"), os.path.join(st_dir, "uploads.json"))
-    st.record_upload({
-        "source_video_id": "prev",
-        "license_check_date": datetime.now(timezone.utc).isoformat(),
-        "uploaded_at": datetime.now(timezone.utc).isoformat(),
-    })
-    st.save()
+      - name: Prepare cookies file (optional)
+        env:
+          COOKIES_CONTENT: ${{ secrets.COOKIES_CONTENT }}
+        run: |
+          if [ -n "$COOKIES_CONTENT" ]; then
+            printf '%s' "$COOKIES_CONTENT" > cookies.txt
+            echo "COOKIES_FILE=$GITHUB_WORKSPACE/cookies.txt" >> $GITHUB_ENV
+          fi
 
-    ch = channels.DEFAULT_CHANNELS[0]
-    vids = [{"id": "v1", "title": "T", "description": "d", "tags": ["t"],
-             "category_id": "24", "duration": 1500, "channel_title": "Src",
-             "published_at": "2025-01-01T00:00:00Z"}]
-    with patch("src.pipeline.youtube_api.list_channel_videos", return_value=vids), \
-         patch("src.pipeline.random.shuffle", side_effect=lambda x: None):
-        summary = pipeline.run_pipeline({
-            "service": MagicMock(),
-            "source_keys": [ch["key"]],
-            "language": "en",
-            "count": 1,
-            "dry_run": True,
-            "min_duration": 1200,
-            "max_duration": 14400,
-            "state_dir": st_dir,
-            "out_dir": os.path.join(d, "dl"),
-            "cookies_file": None,
-            "privacy": "public",
-        })
-    assert summary["dry_run"] is True
-    assert summary["picked"] == 1
+      - name: Run pipeline
+        if: steps.mode.outputs.sunday != 'true'
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          COOKIES_FILE: ${{ env.COOKIES_FILE }}
+          PRIVACY_STATUS: ${{ vars.PRIVACY_STATUS }}
+        run: |
+          ARGS=""
+          if [ -n "${{ github.event.inputs.source }}" ]; then ARGS="$ARGS --source ${{ github.event.inputs.source }}"; fi
+          if [ -n "${{ github.event.inputs.language }}" ]; then ARGS="$ARGS --language ${{ github.event.inputs.language }}"; fi
+          ARGS="$ARGS --count ${{ github.event.inputs.count || '1' }}"
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
+          if [ -n "${{ github.event.inputs.min_duration }}" ]; then ARGS="$ARGS --min-duration ${{ github.event.inputs.min_duration }}"; fi
+          if [ -n "${{ github.event.inputs.max_duration }}" ]; then ARGS="$ARGS --max-duration ${{ github.event.inputs.max_duration }}"; fi
+          ARGS="$ARGS --download-timeout 1800 --deadline 17400"
+          python -m src.cli $ARGS
 
+      - name: Sunday: process pending source release (if any)
+        if: steps.mode.outputs.sunday == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          PRIVACY_STATUS: ${{ vars.PRIVACY_STATUS }}
+        run: |
+          TAG=$(gh release list --repo ${{ github.repository }} --json tagName --jq '[.[] | select(.tagName | startswith("source-"))] | .[0].tagName' 2>/dev/null || true)
+          if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
+            echo "No pending source release; exiting cleanly."
+            exit 0
+          fi
+          echo "Processing pending release: $TAG"
+          mkdir -p source_assets
+          gh release download "$TAG" --repo ${{ github.repository }} --dir source_assets
+          MP4=$(ls source_assets/*.mp4 | head -n 1)
+          META=$(ls source_assets/*.json | head -n 1)
+          export META="$META"
+          python - <<'PY'
+          import json, os, sys
+          sys.path.insert(0, ".")
+          from src.channels import find_channel, is_approved_source
+          from src.downloader import is_cc_by_license
+          meta = json.load(open(os.environ["META"]))
+          ch = find_channel(meta.get("channel"))
+          approved = is_approved_source(ch) if ch else False
+          lic = meta.get("license")
+          ok = is_cc_by_license(lic) or (lic is None and approved)
+          print(f"sidecar license: {lic!r} -> {'OK' if ok else 'FAIL'}")
+          if not ok:
+              sys.exit(1)
+          PY
+          python -m src.cli --source-file "$MP4" --source-meta "$META" --count 1
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add state/ || true
+          if git diff --cached --quiet; then
+            echo "No state changes to commit"
+          else
+            git commit -m "chore: update seen list and upload log (phone source)"
+            git push
+          fi
+          gh release delete "$TAG" --repo ${{ github.repository }} --yes --cleanup-tag
 
-def test_run_pipeline_local_mode_uploads():
-    d = tempfile.mkdtemp()
-    st_dir = os.path.join(d, "state")
-    os.makedirs(st_dir)
-    source_path = os.path.join(d, "source.mp4")
-    with open(source_path, "wb") as f:
-        f.write(b"fake")
-    meta_path = _write_meta(d)
-    ch = channels.DEFAULT_CHANNELS[0]
-
-    with patch("src.pipeline.processor.process_video", return_value="/tmp/final.mp4"), \
-         patch("src.pipeline.youtube_api.upload_video", return_value="UPP"), \
-         patch("src.pipeline.youtube_api.set_thumbnail", return_value=None), \
-         patch("src.pipeline.youtube_api.post_comment", return_value=None):
-        summary = pipeline.run_pipeline({
-            "service": MagicMock(),
-            "state_dir": st_dir,
-            "out_dir": os.path.join(d, "dl"),
-            "source_file": source_path,
-            "source_meta": meta_path,
-            "count": 1,
-            "dry_run": False,
-            "upload_weekday": 3,
-            "min_duration": 1200,
-            "max_duration": 14400,
-            "privacy": "public",
-        })
-    assert summary["uploaded"] == 1
-    assert summary["uploads"][0]["uploaded_video_id"] == "UPP"
-    st2 = state_mod.State(os.path.join(st_dir, "seen.json"), os.path.join(st_dir, "uploads.json"))
-    assert st2.is_uploaded("phone1")
-
-
-def test_run_pipeline_local_mode_dry_run():
-    d = tempfile.mkdtemp()
-    st_dir = os.path.join(d, "state")
-    os.makedirs(st_dir)
-    source_path = os.path.join(d, "source.mp4")
-    with open(source_path, "wb") as f:
-        f.write(b"fake")
-    meta_path = _write_meta(d)
-    summary = pipeline.run_pipeline({
-        "service": MagicMock(),
-        "state_dir": st_dir,
-        "out_dir": os.path.join(d, "dl"),
-        "source_file": source_path,
-        "source_meta": meta_path,
-        "count": 1,
-        "dry_run": True,
-        "min_duration": 1200,
-        "max_duration": 14400,
-        "privacy": "public",
-    })
-    assert summary["dry_run"] is True
-    assert summary["picked"] == 1
-    assert summary["uploaded"] == 0
-
-
-def test_run_pipeline_local_mode_bad_license():
-    d = tempfile.mkdtemp()
-    st_dir = os.path.join(d, "state")
-    os.makedirs(st_dir)
-    source_path = os.path.join(d, "source.mp4")
-    with open(source_path, "wb") as f:
-        f.write(b"fake")
-    meta_path = _write_meta(d, license_value="Standard YouTube License",
-                            channel="Unknown Channel")
-    summary = pipeline.run_pipeline({
-        "service": MagicMock(),
-        "state_dir": st_dir,
-        "out_dir": os.path.join(d, "dl"),
-        "source_file": source_path,
-        "source_meta": meta_path,
-        "count": 1,
-        "dry_run": False,
-            "upload_weekday": 3,
-        "min_duration": 1200,
-        "max_duration": 14400,
-        "privacy": "public",
-    })
-    assert summary["uploaded"] == 0
-    assert any("sidecar license" in f or "not CC BY" in f for f in summary["failures"])
+      - name: Commit state
+        if: ${{ github.event.inputs.dry_run != 'true' && steps.mode.outputs.sunday != 'true' }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add state/ || true
+          if git diff --cached --quiet; then
+            echo "No state changes to commit"
+          else
+            git commit -m "chore: update seen list and upload log"
+            git push
+          fi

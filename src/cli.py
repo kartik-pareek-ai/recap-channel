@@ -63,7 +63,7 @@ def prepare_cookies_file():
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description="YouTube->YouTube recap re-upload pipeline")
-    p.add_argument("--source", help="Source channel key or handle (default: all default channels)")
+    p.add_argument("--source", help="Source channel key or handle (default: all default English channels)")
     p.add_argument("--language", default="en", choices=["en", "hi", "all"],
                    help="Language set to use (default: en)")
     p.add_argument("--count", type=int, default=1, help="Number of videos to upload (default: 1)")
@@ -80,6 +80,8 @@ def parse_args(argv=None):
     p.add_argument("--source-meta", default=None, help="Sidecar JSON for --source-file")
     p.add_argument("--privacy", default=os.environ.get("PRIVACY_STATUS", "public"),
                    choices=["public", "unlisted", "private"])
+    p.add_argument("--force", action="store_true",
+                   help="Bypass upload-day and weekly guards for this run")
     return p.parse_args(argv)
 
 
@@ -107,6 +109,7 @@ def main(argv=None):
         "deadline_seconds": args.deadline,
         "source_file": args.source_file,
         "source_meta": args.source_meta,
+        "force": bool(args.force or os.environ.get("FORCE", "").strip().lower() in ("1", "true", "yes", "on")),
     }
     summary = pipeline.run_pipeline(config)
     print("\n=== SUMMARY ===")
