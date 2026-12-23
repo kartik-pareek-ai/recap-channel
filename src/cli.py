@@ -78,7 +78,7 @@ def parse_args(argv=None):
     p.add_argument("--out-dir", default=None, help="Download output directory")
     p.add_argument("--source-file", default=None, help="Local source mp4 (phone handoff mode)")
     p.add_argument("--source-meta", default=None, help="Sidecar JSON for --source-file")
-    p.add_argument("--privacy", default=os.environ.get("PRIVACY_STATUS", "public"),
+    p.add_argument("--privacy", default=(os.environ.get("PRIVACY_STATUS") or "public"),
                    choices=["public", "unlisted", "private"])
     p.add_argument("--force", action="store_true",
                    help="Bypass upload-day and weekly guards for this run")
@@ -104,7 +104,7 @@ def main(argv=None):
         "state_dir": args.state_dir,
         "out_dir": args.out_dir or os.path.join(args.state_dir, "downloads"),
         "cookies_file": prepare_cookies_file(),
-        "privacy": args.privacy,
+        "privacy": args.privacy or "public",
         "download_timeout": args.download_timeout,
         "deadline_seconds": args.deadline,
         "source_file": args.source_file,
