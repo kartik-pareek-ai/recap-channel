@@ -12,6 +12,7 @@ import random
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -30,9 +31,13 @@ WORK_DIR = ROOT / "phone_downloads"
 MAX_CHANNEL_TRIES = 3
 MAX_CANDIDATE_TRIES = 5
 
+_ID_KEYS = {"id", "video_id", "source_video_id", "source_id", "youtube_id"}
+_LINK_KEYS = {"url", "link", "source_url", "video_url", "webpage_url", "original_url"}
+_CAPTION_KEYS = {"title", "caption", "name", "headline"}
 
-def gh_api_json(path):
-    """Read a JSON file from the repo via the gh CLI."""
+
+def gh_api_raw(path):
+    """Read a (possibly JSONL) file from the repo via the gh CLI."""
     try:
         out = subprocess.check_output(
             ["gh", "api", f"repos/{REPO}/contents/{path}"],
@@ -49,38 +54,89 @@ def gh_api_json(path):
     if not content:
         return None
     try:
-        raw = base64.b64decode(content)
-        return json.loads(raw.decode("utf-8"))
+        return base64.b64decode(content).decode("utf-8")
     except Exception:
         return None
 
 
+def gh_api_json(path):
+    raw = gh_api_raw(path)
+    if raw is None:
+        return None
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+
+
+def _collect_tokens(obj, out):
+    if isinstance(obj, list):
+        if obj and all(isinstance(x, str) for x in obj):
+            for x in obj:
+                s = x.strip()
+                if s:
+                    out.add(s)
+            return
+        for x in obj:
+            _collect_tokens(x, out)
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            if k in _ID_KEYS or k in _LINK_KEYS or k in _CAPTION_KEYS:
+                if isinstance(v, str) and v.strip():
+                    out.add(v.strip())
+                elif isinstance(v, (int, float)):
+                    out.add(str(v))
+            _collect_tokens(v, out)
+    elif isinstance(obj, str):
+        s = obj.strip()
+        if s:
+            out.add(s)
+
+
 def load_seen_ids():
+    """Collect every video id, link and caption already stored in state files."""
     seen = set()
-    for path in ("state/seen.json", "state/uploads.json", "state/manifest.json"):
+    json_paths = ("state/seen.json", "state/uploads.json", "state/manifest.json")
+    for path in json_paths:
         data = gh_api_json(path)
-        if data is None:
-            continue
-        if path.endswith("seen.json") and isinstance(data, list):
-            seen.update(str(x) for x in data)
-        elif isinstance(data, list):
-            for entry in data:
-                if isinstance(entry, dict) and entry.get("source_video_id"):
-                    seen.add(str(entry["source_video_id"]))
-    for local in (ROOT / "state" / "seen.json", ROOT / "state" / "uploads.json"):
+        if data is not None:
+            _collect_tokens(data, seen)
+        local = ROOT / "state" / Path(path).name
         if local.exists():
             try:
-                data = json.loads(local.read_text(encoding="utf-8"))
-                if isinstance(data, list):
-                    for x in data:
-                        if isinstance(x, dict):
-                            if x.get("source_video_id"):
-                                seen.add(str(x["source_video_id"]))
-                        else:
-                            seen.add(str(x))
+                _collect_tokens(json.loads(local.read_text(encoding="utf-8")), seen)
+            except Exception:
+                pass
+    jsonl_paths = ("state/uploaded.jsonl", "state/upload_log.jsonl")
+    for path in jsonl_paths:
+        text = gh_api_raw(path)
+        if text is not None:
+            for line in text.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    _collect_tokens(json.loads(line), seen)
+                except json.JSONDecodeError:
+                    seen.add(line)
+        local = ROOT / "state" / Path(path).name
+        if local.exists():
+            try:
+                for line in local.read_text(encoding="utf-8").splitlines():
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        _collect_tokens(json.loads(line), seen)
+                    except json.JSONDecodeError:
+                        seen.add(line)
             except Exception:
                 pass
     return seen
+
+
+# Backwards-friendly aliases.
+load_seen = load_seen_ids
 
 
 def channel_url(c):
@@ -135,6 +191,20 @@ def fetch_meta(vid):
             return None
 
 
+def _retry(callable_fn, attempts=3, base_delay=2.0):
+    last = None
+    for i in range(max(1, attempts)):
+        try:
+            return callable_fn()
+        except Exception as e:  # noqa: BLE001
+            last = e
+            if i < attempts - 1:
+                time.sleep(base_delay * (2 ** i))
+    if last is not None:
+        raise last
+    return None
+
+
 def pick_candidate():
     seen_ids = load_seen_ids()
     print(f"Loaded {len(seen_ids)} already-seen video ids.")
@@ -150,14 +220,21 @@ def pick_candidate():
             if not isinstance(e, dict):
                 continue
             vid = e.get("id")
-            if not vid or str(vid) in seen_ids:
+            if not vid:
+                continue
+            svid = str(vid)
+            if svid in seen_ids:
+                continue
+            url = e.get("url") or video_url(svid)
+            title = e.get("title") or ""
+            if url in seen_ids or (title and title in seen_ids):
                 continue
             dur = e.get("duration")
             if dur is None:
                 continue
             if dur < MIN_DURATION or dur > MAX_DURATION:
                 continue
-            candidates.append((str(vid), e, dur))
+            candidates.append((svid, e, dur))
         if not candidates:
             print(f"  no matching videos in {name}")
             continue
@@ -178,6 +255,13 @@ def pick_candidate():
             elif license_value is None and approved:
                 pass
             else:
+                continue
+
+            meta_title = info.get("title") or entry.get("title") or ""
+            meta_url = info.get("webpage_url") or video_url(vid)
+            if meta_title and meta_title in seen_ids:
+                continue
+            if meta_url in seen_ids:
                 continue
 
             title = info.get("title") or entry.get("title") or ""
@@ -202,43 +286,48 @@ def download_video(cand, out_dir):
     vid = cand["id"]
     url = cand["url"]
     template = str(out_dir / f"{vid}.%(ext)s")
-    cmd = [
-        "yt-dlp",
-        "--quiet",
-        "--no-warnings",
-        "-f", DEFAULT_FORMAT,
-        "--no-playlist",
-        "--merge-output-format", "mp4",
-        "-o", template,
-        "--print", "after_move:filepath",
-        "-S", "res:1080",
-        url,
-    ]
-    print("Downloading...")
-    try:
+
+    def _run():
+        cmd = [
+            "yt-dlp",
+            "--quiet",
+            "--no-warnings",
+            "-f", DEFAULT_FORMAT,
+            "--no-playlist",
+            "--merge-output-format", "mp4",
+            "-o", template,
+            "--print", "after_move:filepath",
+            "-S", "res:1080",
+            url,
+        ]
+        print("Downloading...")
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
+        if proc.returncode != 0:
+            raise RuntimeError((proc.stderr or proc.stdout or "").strip()[-300:])
+        lines = [ln for ln in (proc.stdout or "").splitlines() if ln.strip()]
+        path = lines[-1].strip() if lines else None
+        if not path or not os.path.exists(path):
+            try:
+                files = sorted(
+                    (str(p) for p in out_dir.glob(f"{vid}*.mp4")),
+                    key=os.path.getmtime, reverse=True,
+                )
+                if files:
+                    path = files[0]
+            except Exception:
+                pass
+        if not path or not os.path.exists(path):
+            raise RuntimeError("downloaded file not found")
+        return path
+
+    try:
+        return _retry(_run, attempts=3, base_delay=5.0)
     except subprocess.TimeoutExpired:
         print("  [error] download timed out")
         return None
-    if proc.returncode != 0:
-        print(f"  [error] yt-dlp failed: {(proc.stderr or proc.stdout).strip()[-300:]}")
+    except Exception as e:
+        print(f"  [error] yt-dlp failed: {e}")
         return None
-    lines = [ln for ln in (proc.stdout or "").splitlines() if ln.strip()]
-    path = lines[-1].strip() if lines else None
-    if not path or not os.path.exists(path):
-        try:
-            files = sorted(
-                (str(p) for p in out_dir.glob(f"{vid}*.mp4")),
-                key=os.path.getmtime, reverse=True,
-            )
-            if files:
-                path = files[0]
-        except Exception:
-            pass
-    if not path or not os.path.exists(path):
-        print("  [error] downloaded file not found")
-        return None
-    return path
 
 
 def cleanup_dir(path):
@@ -250,6 +339,20 @@ def cleanup_dir(path):
                 shutil.rmtree(p, ignore_errors=True)
         except Exception:
             pass
+
+
+def _run_gh_release(tag, mp4_path, sidecar_path):
+    cmd = [
+        "gh", "release", "create", tag,
+        str(mp4_path), str(sidecar_path),
+        "--repo", REPO,
+        "--title", f"Source {mp4_path.stem}",
+        "--notes", f"Phone-fetched source video {mp4_path.stem}.",
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
+    if proc.returncode != 0:
+        raise RuntimeError((proc.stderr or proc.stdout or "").strip()[-400:])
+    return proc
 
 
 def main():
@@ -295,21 +398,14 @@ def main():
 
     tag = "source-" + datetime.now().strftime("%Y%m%d-%H%M%S")
     print(f"Creating release {tag} ...")
-    cmd = [
-        "gh", "release", "create", tag,
-        str(mp4_path), str(sidecar_path),
-        "--repo", REPO,
-        "--title", f"Source {cand['id']}",
-        "--notes", f"Phone-fetched source video {cand['id']} ({cand['channel']}).",
-    ]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
+        _retry(lambda: _run_gh_release(tag, Path(mp4_path), sidecar_path), attempts=3, base_delay=5.0)
     except subprocess.TimeoutExpired:
         print("  [error] release upload timed out")
         cleanup_dir(WORK_DIR)
         return 1
-    if proc.returncode != 0:
-        print(f"  [error] gh release create failed: {(proc.stderr or proc.stdout).strip()[-400:]}")
+    except Exception as e:
+        print(f"  [error] gh release create failed: {e}")
         cleanup_dir(WORK_DIR)
         return 1
 
