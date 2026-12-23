@@ -437,8 +437,9 @@ def _get_release_id(tag):
 def _curl_upload(tag, file_path):
     try:
         token = subprocess.check_output(
-            ["gh", "auth", "token"], text=True, timeout=120,
-        )
+            ["gh", "auth", "token"], text=True, stderr=subprocess.STDOUT, timeout=120,
+        ).strip()
+    except Exception as e:
         return False, RuntimeError(f"could not get gh token: {e}")
     rid = _get_release_id(tag)
     if rid is None:
@@ -453,7 +454,7 @@ def _curl_upload(tag, file_path):
         "--speed-limit", "1000",
         "-H", f"Authorization: token {token}",
         "-H", f"Content-Type: {_content_type(file_path)}",
-        "--data-binary", f@{file_path}",
+        "--data-binary", f"@{file_path}",
         "-#", url,
     ]
     try:
@@ -479,15 +480,14 @@ def upload_asset(tag, file_path, attempts=3):
     return False
 
 
-def publish_release(tag, pepo=REPO):
+def publish_release(tag, repo=REPO):
     cmd = [
         "gh", "release", "edit", tag,
         "--repo", repo,
         "--draft=false",
     ]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-    if proc.returncode != 0
-
+    if proc.returncode != 0:
         raise RuntimeError((proc.stderr or proc.stdout or "").strip()[-400:])
     return proc
 
@@ -495,7 +495,7 @@ def publish_release(tag, pepo=REPO):
 def _delete_release(tag):
     try:
         subprocess.run(
-            ["gh", "release", "delete", tag,"--repo", REPO, "--yes", "--cleanup-tag"],
+            ["gh", "release", "delete", tag, "--repo", REPO, "--yes", "--cleanup-tag"],
             capture_output=True, text=True, timeout=300,
         )
     except Exception:
@@ -516,7 +516,7 @@ def main():
         WORK_DIR.mkdir(parents=True, exist_ok=True)
         skip_download = False
         cand = None
-        mp4path = None
+        mp4_path = None
         sidecar_path = None
 
     if not skip_download:
@@ -604,7 +604,3 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
-
-
-# Backwards-friendly alias (creates the draft release).
-_run_gh_release = create_draft_release
