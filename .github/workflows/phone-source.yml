@@ -117,7 +117,7 @@ jobs:
           echo "meta=$META" >> $GITHUB_OUTPUT
           echo "mp4=$MP4 meta=$META"
 
-      - name: Check sidecar license (CC BY gate)
+      - name: Check sidecar license (reuse gate)
         if: steps.day.outputs.ready == 'true'
         env:
           META: ${{ steps.assets.outputs.meta }}
@@ -125,14 +125,12 @@ jobs:
           python - <<'PY'
           import json, os, sys
           sys.path.insert(0, ".")
-          from src.channels import find_channel, is_approved_source
-          from src.downloader import is_cc_by_license
+          from src.channels import find_channel, reuse_type
+          from src.pipeline import check_sidecar_license
           meta = json.load(open(os.environ["META"]))
           ch = find_channel(meta.get("channel"))
-          approved = is_approved_source(ch) if ch else False
-          lic = meta.get("license")
-          ok = is_cc_by_license(lic) or (lic is None and approved)
-          print(f"sidecar license: {lic!r} approved_source={approved} -> {'OK' if ok else 'FAIL'}")
+          ok = check_sidecar_license(meta, ch)
+          print(f"sidecar license: {meta.get('license')!r} reuse={reuse_type(ch)} -> {'OK' if ok else 'FAIL'}")
           if not ok:
               sys.exit(1)
           PY

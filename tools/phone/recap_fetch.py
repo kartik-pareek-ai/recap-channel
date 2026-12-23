@@ -22,7 +22,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src import channels as ch_mod
-from src.downloader import DEFAULT_FORMAT, is_cc_by_license
+from src.downloader import DEFAULT_FORMAT, is_cc_by_license, video_belongs_to_channel
 
 REPO = "kartikkparik/recap-channel"
 MIN_DURATION = 1200
@@ -251,7 +251,11 @@ def pick_candidate():
                 continue
             license_value = info.get("license")
             approved = is_approved(channel)
-            if is_cc_by_license(license_value):
+            reuse = ch_mod.reuse_type(channel)
+            if reuse == "permission":
+                if not video_belongs_to_channel(info, channel):
+                    continue
+            elif is_cc_by_license(license_value):
                 pass
             elif license_value is None and approved:
                 pass
@@ -277,6 +281,12 @@ def pick_candidate():
                 "channel": channel.get("name"),
                 "credit": channel.get("credit"),
                 "channel_key": channel.get("key"),
+                "channel_id": channel.get("id"),
+                "channel_handle": channel.get("handle"),
+                "language": channel.get("language"),
+                "reuse": reuse,
+                "permission_text": channel.get("permission_text"),
+                "permission_check_date": channel.get("permission_check_date"),
                 "url": video_url(vid),
             }
 
@@ -554,6 +564,12 @@ def main():
             "duration": cand["duration"],
             "description": cand["description"],
             "channel_key": cand["channel_key"],
+            "channel_id": cand.get("channel_id"),
+            "channel_handle": cand.get("channel_handle"),
+            "language": cand.get("language"),
+            "reuse": cand.get("reuse"),
+            "permission_text": cand.get("permission_text"),
+            "permission_check_date": cand.get("permission_check_date"),
         }
         sidecar_path.write_text(json.dumps(sidecar, indent=2, ensure_ascii=False), encoding="utf-8")
     else:

@@ -36,6 +36,17 @@ on:
         required: false
         default: "14400"
         type: string
+      privacy:
+        description: "Upload privacy status"
+        required: false
+        default: "public"
+        type: choice
+        options: [public, unlisted, private]
+      force:
+        description: "Bypass upload-day and weekly guards for this run"
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   upload:
@@ -109,10 +120,12 @@ jobs:
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
           if [ -n "${{ github.event.inputs.min_duration }}" ]; then ARGS="$ARGS --min-duration ${{ github.event.inputs.min_duration }}"; fi
           if [ -n "${{ github.event.inputs.max_duration }}" ]; then ARGS="$ARGS --max-duration ${{ github.event.inputs.max_duration }}"; fi
+          if [ -n "${{ github.event.inputs.privacy }}" ]; then ARGS="$ARGS --privacy ${{ github.event.inputs.privacy }}"; fi
+          if [ "${{ github.event.inputs.force }}" = "true" ]; then ARGS="$ARGS --force"; fi
           ARGS="$ARGS --download-timeout 1800 --deadline 17400"
           python -m src.cli $ARGS
 
-      - name: Sunday: process pending source release (if any)
+      - name: "Sunday: process pending source release (if any)"
         if: steps.mode.outputs.sunday == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -135,14 +148,12 @@ jobs:
           python - <<'PY'
           import json, os, sys
           sys.path.insert(0, ".")
-          from src.channels import find_channel, is_approved_source
-          from src.downloader import is_cc_by_license
+          from src.channels import find_channel, reuse_type
+          from src.pipeline import check_sidecar_license
           meta = json.load(open(os.environ["META"]))
           ch = find_channel(meta.get("channel"))
-          approved = is_approved_source(ch) if ch else False
-          lic = meta.get("license")
-          ok = is_cc_by_license(lic) or (lic is None and approved)
-          print(f"sidecar license: {lic!r} -> {'OK' if ok else 'FAIL'}")
+          ok = check_sidecar_license(meta, ch)
+          print(f"sidecar license: {meta.get('license')!r} reuse={reuse_type(ch)} -> {'OK' if ok else 'FAIL'}")
           if not ok:
               sys.exit(1)
           PY
