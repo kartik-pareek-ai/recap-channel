@@ -106,6 +106,8 @@ def upload_video(service, file_path, title, description, tags=None, category_id=
             "description": description,
             "tags": (tags or [])[:500],
             "categoryId": category_id or "24",
+            "defaultLanguage": "en",
+            "defaultAudioLanguage": "en",
         },
         "status": {
             "privacyStatus": privacy,
