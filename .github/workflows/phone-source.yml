@@ -32,7 +32,43 @@ jobs:
       - name: Install ffmpeg and fonts
         run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
 
+      - name: Check upload day (Sunday IST by default)
+        id: day
+        env:
+          UPLOAD_WEEKDAY: ${{ vars.UPLOAD_WEEKDAY || '0' }}
+        run: |
+          python - <<'PY'
+          import os, datetime
+          try:
+              from zoneinfo import ZoneInfo
+              tz = ZoneInfo("Asia/Kolkata")
+          except Exception:
+              tz = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+          now = datetime.datetime.now(tz)
+          raw = os.environ.get("UPLOAD_WEEKDAY", "0")
+          try:
+              allowed = int(raw)
+          except ValueError:
+              allowed = 0
+          today = (now.weekday() + 1) % 7
+          if today == allowed:
+              print("upload day OK")
+              with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                  f.write("ready=true\n")
+          else:
+              print("waiting for Sunday")
+              with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                  f.write("ready=false\n")
+          PY
+
+      - name: Waiting for Sunday (exit cleanly, keep release)
+        if: steps.day.outputs.ready != 'true'
+        run: |
+          echo "waiting for Sunday: release kept for the next Sunday run."
+          exit 0
+
       - name: Determine tag
+        if: steps.day.outputs.ready == 'true'
         id: tag
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
@@ -44,14 +80,22 @@ jobs:
           echo "Processing tag: $T"
 
       - name: Download release assets
+        if: steps.day.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p source_assets
-          gh release download "${{ steps.tag.outputs.value }}" --repo ${{ github.repository }} --dir source_assets
+          for i in 1 2 3; do
+            if gh release download "${{ steps.tag.outputs.value }}" --repo ${{ github.repository }} --dir source_assets; then
+              break
+            fi
+            echo "download attempt $i failed; retrying..."
+            sleep $((i * 10))
+          done
           ls -la source_assets
 
       - name: Resolve asset paths
+        if: steps.day.outputs.ready == 'true'
         id: assets
         run: |
           MP4=$(ls source_assets/*.mp4 | head -n 1)
@@ -61,6 +105,7 @@ jobs:
           echo "mp4=$MP4 meta=$META"
 
       - name: Check sidecar license (CC BY gate)
+        if: steps.day.outputs.ready == 'true'
         env:
           META: ${{ steps.assets.outputs.meta }}
         run: |
@@ -80,6 +125,7 @@ jobs:
           PY
 
       - name: Run pipeline (local-file mode)
+        if: steps.day.outputs.ready == 'true'
         id: run
         env:
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
@@ -93,7 +139,7 @@ jobs:
             --count 1
 
       - name: Commit state
-        if: success()
+        if: ${{ success() && steps.day.outputs.ready == 'true' }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
@@ -106,8 +152,13 @@ jobs:
           fi
 
       - name: Delete release (success)
-        if: success()
+        if: ${{ success() && steps.day.outputs.ready == 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release delete "${{ steps.tag.outputs.value }}" --repo ${{ github.repository }} --yes --cleanup-tag
+
+      - name: Report failure reason
+        if: ${{ failure() }}
+        run: |
+          echo "::error::phone-source processing failed; see the one-line reason in the step logs above."
