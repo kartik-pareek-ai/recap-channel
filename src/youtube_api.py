@@ -99,15 +99,16 @@ def list_channel_videos(service, channel, max_results=50):
 
 
 def upload_video(service, file_path, title, description, tags=None, category_id=None,
-                privacy="public", made_for_kids=False):
+                privacy="public", made_for_kids=False, language="en"):
+    language = language or "en"
     body = {
         "snippet": {
             "title": title[:100],
             "description": description,
             "tags": (tags or [])[:500],
             "categoryId": category_id or "24",
-            "defaultLanguage": "en",
-            "defaultAudioLanguage": "en",
+            "defaultLanguage": language,
+            "defaultAudioLanguage": language,
         },
         "status": {
             "privacyStatus": privacy,
