@@ -86,6 +86,60 @@ check_weekly_limit = is_weekly_upload_allowed
 weekly_limit_ok = is_weekly_upload_allowed
 
 
+def _ist_now(now=None):
+    if now is None:
+        now = datetime.datetime.now(datetime.timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=datetime.timezone.utc)
+    try:
+        from zoneinfo import ZoneInfo
+        return now.astimezone(ZoneInfo("Asia/Kolkata"))
+    except Exception:
+        return now.astimezone(datetime.timezone(datetime.timedelta(hours=5, minutes=30)))
+
+
+def is_upload_day_allowed(now=None, weekday=None):
+    """Return True when today (Asia/Kolkata) is the configured upload weekday.
+
+    Weekday numbers use Sunday = 0 (so Sunday is 0, Monday is 1, ... Saturday is 6).
+    Configurable via the UPLOAD_WEEKDAY env var (default 0 = Sunday).
+    """
+    if weekday is None:
+        weekday = os.environ.get("UPLOAD_WEEKDAY", "0")
+    try:
+        weekday = int(weekday)
+    except (TypeError, ValueError):
+        weekday = 0
+    ist = _ist_now(now)
+    today = (ist.weekday() + 1) % 7
+    return today == weekday
+
+
+# Aliases for the upload-day guard.
+upload_day_allowed = is_upload_day_allowed
+is_upload_day = is_upload_day_allowed
+check_upload_day = is_upload_day_allowed
+upload_day_ok = is_upload_day_allowed
+
+
+def _retry(callable_fn, attempts=3, base_delay=2.0):
+    """Call callable_fn with retries and exponential back-off on exceptions."""
+    last = None
+    for i in range(max(1, attempts)):
+        try:
+            return callable_fn()
+        except Exception as e:  # noqa: BLE001
+            last = e
+            if i < attempts - 1:
+                try:
+                    time.sleep(base_delay * (2 ** i))
+                except Exception:
+                    pass
+    if last is not None:
+        raise last
+    return None
+
+
 def check_sidecar_license(meta, channel=None):
     """Return True when a phone sidecar's license passes the CC BY gate."""
     if not isinstance(meta, dict):
@@ -197,6 +251,21 @@ def run_pipeline(config):
     # Weekly guard: keep exactly one upload per ISO week.
     if not config.get("dry_run", False) and not is_weekly_upload_allowed(st):
         msg = "Weekly upload limit: an upload already exists for this ISO week; refusing (dry_run allowed)."
+        print(f"  [refuse] {msg}")
+        st.save()
+        return {
+            "candidates": 0,
+            "picked": 0,
+            "uploaded": 0,
+            "dry_run": False,
+            "failures": [msg],
+            "uploads": [],
+        }
+
+    # Upload-day guard (Sunday IST by default).
+    if not config.get("dry_run", False) and not is_upload_day_allowed(
+            None, config.get("upload_weekday", os.environ.get("UPLOAD_WEEKDAY", "0"))):
+        msg = "waiting for Sunday: uploads are only allowed on the configured weekday (Asia/Kolkata)."
         print(f"  [refuse] {msg}")
         st.save()
         return {
@@ -525,6 +594,15 @@ def run_local_pipeline(config):
         st.save()
         return summary
 
+    # Upload-day guard (Sunday IST by default).
+    if not dry_run and not is_upload_day_allowed(
+            None, config.get("upload_weekday", os.environ.get("UPLOAD_WEEKDAY", "0"))):
+        msg = "waiting for Sunday: uploads are only allowed on the configured weekday (Asia/Kolkata)."
+        print(f"  [refuse] {msg}")
+        summary["failures"].append(msg)
+        st.save()
+        return summary
+
     # Load sidecar metadata.
     if not source_meta or not os.path.exists(source_meta):
         msg = f"Source metadata file not found: {source_meta}"
@@ -546,6 +624,21 @@ def run_local_pipeline(config):
     if not video_id:
         msg = "Source metadata missing 'id'."
         print(f"  [error] {msg}")
+        summary["failures"].append(msg)
+        st.save()
+        return summary
+
+    # Server-side pre-upload guard: refuse duplicates already uploaded.
+    if st.is_uploaded(video_id):
+        msg = f"{video_id}: refused, source id already uploaded in uploads.json"
+        print(f"  [refuse] {msg}")
+        summary["failures"].append(msg)
+        st.save()
+        return summary
+    # Skip anything already present in state.
+    if st.is_seen(video_id):
+        msg = f"{video_id}: skipped, video id already in seen state"
+        print(f"  [skip] {msg}")
         summary["failures"].append(msg)
         st.save()
         return summary
@@ -601,6 +694,22 @@ def run_local_pipeline(config):
     source_url = meta.get("url") or downloader.video_url(video_id)
     creator = meta.get("creator") or meta.get("channel") or channel_name
 
+    # Skip if the source link or caption (title) is already in state.
+    if any(isinstance(m, dict) and m.get("source_url") == source_url
+           for m in getattr(st, "manifest", [])):
+        msg = f"{video_id}: skipped, source link already in state"
+        print(f"  [skip] {msg}")
+        summary["failures"].append(msg)
+        st.save()
+        return summary
+    if any(isinstance(m, dict) and m.get("title") == title and title
+           for m in getattr(st, "manifest", [])):
+        msg = f"{video_id}: skipped, source caption already in state"
+        print(f"  [skip] {msg}")
+        summary["failures"].append(msg)
+        st.save()
+        return summary
+
     print(f"\\nProcessing (local): {title} ({video_id}) from {channel_name} ({duration}s)")
 
     if dry_run:
@@ -627,10 +736,10 @@ def run_local_pipeline(config):
             title, creator=creator, source_url=source_url, tags=tags,
         )
 
-        uploaded_id = youtube_api.upload_video(
+        uploaded_id = _retry(lambda: youtube_api.upload_video(
             service, final_path, new_title, new_description,
             tags=tags, category_id=category_id, privacy=privacy,
-        )
+        ), attempts=3)
         print(f"  uploaded: https://www.youtube.com/watch?v={uploaded_id}")
 
         # Thumbnail
